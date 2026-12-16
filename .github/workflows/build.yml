@@ -16,6 +16,16 @@ on:
         required: false
         default: false
         type: boolean
+      platform:
+        description: 'Target platform to build (all, windows, linux, macos)'
+        required: false
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - windows
+          - linux
+          - macos
   workflow_call:
     inputs:
       only_cache:
@@ -28,16 +38,18 @@ on:
         type: string
 
 concurrency:
-  group: helixgram-desktop-build-${{ github.event_name }}-${{ github.ref }}
+  group: helixgram-desktop-build-${{ github.event_name }}-${{ inputs.platform || 'all' }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   windows-x64:
+    if: ${{ (inputs.platform || 'all') == 'all' || inputs.platform == 'windows' }}
     name: Windows (x64)
     runs-on: windows-latest
     timeout-minutes: 350
     env:
       PREPARE_PATH: Telegram/build/prepare/prepare.py
+      SKIP_DUMPSYMS: '1'
       ONLY_CACHE: ${{ inputs.only_cache == true }}
     defaults:
       run:
@@ -200,6 +212,7 @@ jobs:
           retention-days: 7
 
   linux-x64:
+    if: ${{ (inputs.platform || 'all') == 'all' || inputs.platform == 'linux' }}
     name: Linux (x64)
     runs-on: ubuntu-latest
     timeout-minutes: 350
@@ -352,6 +365,7 @@ jobs:
           retention-days: 7
 
   macos-arm64:
+    if: ${{ (inputs.platform || 'all') == 'all' || inputs.platform == 'macos' }}
     name: macOS (arm64)
     runs-on: macos-latest
     timeout-minutes: 350
