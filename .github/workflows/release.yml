@@ -58,6 +58,14 @@ jobs:
           - **Platforms:** Windows x64 (portable ZIP), Linux x64 (portable tar.xz), macOS Apple Silicon (arm64 ZIP)
           - **Isolated profile:** stores data in \`HelixGram Desktop\` / \`HelixGramDesktop\` without colliding with official Telegram Desktop.
 
+          ### HelixGram+ Highlights
+          - **Content Freedom & Anti-Restrictions:** bypass \`noforwards\` copy/save/forward restrictions (Smart Copy-Forward re-upload), view self-destructing TTL media without expiration, disable sponsored ads, allow screenshots everywhere.
+          - **ZIP Chat Archiver:** export any chat or selection (including restricted chats) into an offline ZIP archive with interactive HTML viewer, JSON, Markdown, cached media, merged deleted/edited history, and optional WinZip AES-256 encryption.
+          - **Ghost Mode & Local History:** hide online status, read receipts, typing indicators, and story views; keep deleted messages locally with a \`🗑\` badge and log edit history in a dedicated Deleted Feed.
+          - **AI Assistant:** OpenAI-compatible / Gemini / Ollama chat summarization with clickable \`[#id]\` message jumps and 6-mode compose rewrite/translation.
+          - **Privacy & QoL:** Hidden Chats Vault (PIN-gated search), tracking URL cleaner, automatic EXIF metadata stripping on photos/images, private contact notes, and profile username/name change log.
+          - **Built-in GitHub Auto-Updater:** checks GitHub Releases with ETag caching and verifies downloaded archives via SHA-256.
+
           ### SHA-256 Checksums
           \`\`\`text
           ${CHECKSUMS}

@@ -165,13 +165,33 @@ jobs:
           printf 'static const char *AlphaPrivateKey = "%s";\n' \
             "$(random_key)" > $TBUILD/DesktopPrivate/alpha_private.h
 
-      - name: Build HelixGram (Windows x64 Release)
+      - name: Configure Windows pagefile & check memory
+        if: env.ONLY_CACHE != 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'SilentlyContinue'
+          $cs = Get-CimInstance Win32_ComputerSystem
+          if ($cs.AutomaticManagedPagefile) {
+            Set-CimInstance -InputObject $cs -Property @{ AutomaticManagedPagefile = $false }
+          }
+          $pf = Get-CimInstance Win32_PageFileSetting -Filter "Name='C:\\pagefile.sys'"
+          if (-not $pf) {
+            New-CimInstance -ClassName Win32_PageFileSetting -Property @{
+              Name = 'C:\pagefile.sys'
+              InitialSize = 16384
+              MaximumSize = 24576
+            } | Out-Null
+          }
+          $os = Get-CimInstance Win32_OperatingSystem
+          Write-Host ('Pre-build C: {0:N1} GB free | RAM: {1:N1} GB | CommitLimit: {2:N1} GB' -f ((Get-PSDrive C).Free / 1GB), ($os.TotalVisibleMemorySize / 1MB), ($os.TotalVirtualMemorySize / 1MB))
+          exit 0
+
+      - name: Configure HelixGram (Windows x64 Release)
         if: env.ONLY_CACHE != 'true'
         env:
           API_ID: ${{ secrets.TDESKTOP_API_ID || '611335' }}
           API_HASH: ${{ secrets.TDESKTOP_API_HASH || 'd524b414d21f4d37f08684c1df41ac9c' }}
         run: |
-          powershell -NoProfile -Command "Write-Host ('Pre-build free space C: {0:N1} GB' -f ((Get-PSDrive C).Free / 1GB))"
           cd %TBUILD%\%REPO_NAME%\Telegram
           call configure.bat ^
             x64 ^
@@ -183,7 +203,27 @@ jobs:
             -D DESKTOP_APP_ENABLE_LTO=OFF ^
             -D DESKTOP_APP_DISABLE_AUTOUPDATE=ON ^
             -D DESKTOP_APP_DISABLE_CRASH_REPORTS=ON
-          cmake --build ..\out --config Release --parallel
+
+      - name: Cap MSVC /MP concurrency to /MP2
+        if: env.ONLY_CACHE != 'true'
+        shell: pwsh
+        run: |
+          $outDir = Join-Path $env:TBUILD "$($env:REPO_NAME)\out"
+          $patched = 0
+          Get-ChildItem -Path $outDir -Recurse -Filter '*.vcxproj' | ForEach-Object {
+            $c = Get-Content $_.FullName -Raw
+            if ($c -match '/MP\b') {
+              Set-Content -Path $_.FullName -Value ($c -replace '/MP\b', '/MP2') -NoNewline
+              $patched++
+            }
+          }
+          Write-Host "Patched $patched .vcxproj files: /MP -> /MP2"
+
+      - name: Build HelixGram (Windows x64 Release)
+        if: env.ONLY_CACHE != 'true'
+        run: |
+          cd %TBUILD%\%REPO_NAME%\Telegram
+          cmake --build ..\out --config Release -- /m:1 /p:PreferredToolArchitecture=x64 /p:CL_MPCount=2
 
       - name: Package Windows Portable ZIP
         if: env.ONLY_CACHE != 'true'
