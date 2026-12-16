@@ -171,12 +171,14 @@ jobs:
           API_ID: ${{ secrets.TDESKTOP_API_ID || '611335' }}
           API_HASH: ${{ secrets.TDESKTOP_API_HASH || 'd524b414d21f4d37f08684c1df41ac9c' }}
         run: |
+          powershell -NoProfile -Command "Write-Host ('Pre-build free space C: {0:N1} GB' -f ((Get-PSDrive C).Free / 1GB))"
           cd %TBUILD%\%REPO_NAME%\Telegram
           call configure.bat ^
             x64 ^
             -D TDESKTOP_API_ID=%API_ID% ^
             -D TDESKTOP_API_HASH=%API_HASH% ^
             -D CMAKE_CONFIGURATION_TYPES=Release ^
+            "-DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT:STRING=" ^
             -D DESKTOP_APP_SPECIAL_TARGET=win64 ^
             -D DESKTOP_APP_ENABLE_LTO=OFF ^
             -D DESKTOP_APP_DISABLE_AUTOUPDATE=ON ^
