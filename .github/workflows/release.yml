@@ -10,12 +10,29 @@ on:
         description: 'Release tag (e.g. v7.5.3.1)'
         required: true
         type: string
+      win_run_id:
+        description: 'Optional existing Windows build run ID (skip rebuild when all 3 run IDs are set)'
+        required: false
+        default: ''
+        type: string
+      linux_run_id:
+        description: 'Optional existing Linux build run ID'
+        required: false
+        default: ''
+        type: string
+      macos_run_id:
+        description: 'Optional existing macOS build run ID'
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: write
+  actions: read
 
 jobs:
   build:
+    if: ${{ inputs.win_run_id == '' || inputs.linux_run_id == '' || inputs.macos_run_id == '' }}
     uses: ./.github/workflows/build.yml
     with:
       only_cache: false
@@ -25,30 +42,54 @@ jobs:
   publish:
     name: Publish GitHub Release
     needs: build
+    if: ${{ always() && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
     runs-on: ubuntu-latest
     steps:
-      - name: Download build artifacts
+      - name: Download build artifacts from current run
+        if: ${{ needs.build.result == 'success' }}
         uses: actions/download-artifact@v8
         with:
           pattern: helixgram-*
           path: dist
           merge-multiple: true
 
-      - name: Prepare versioned release assets & SHA256SUMS
+      - name: Download verified build artifacts from specified CI runs
+        if: ${{ needs.build.result == 'skipped' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          WIN_RUN: ${{ inputs.win_run_id }}
+          LIN_RUN: ${{ inputs.linux_run_id }}
+          MAC_RUN: ${{ inputs.macos_run_id }}
+        run: |
+          mkdir -p dist
+          gh run download "$WIN_RUN" -R "$REPO" -n helixgram-win64 -D dist
+          gh run download "$LIN_RUN" -R "$REPO" -n helixgram-linux-x64 -D dist
+          gh run download "$MAC_RUN" -R "$REPO" -n helixgram-macos-arm64 -D dist
+          ls -lh dist
+
+      - name: Verify archives, prepare versioned assets & SHA256SUMS
         env:
           TAG: ${{ inputs.release_tag || github.ref_name }}
         run: |
+          set -euo pipefail
+          unzip -Z1 dist/HelixGram-win64-portable.zip | grep -F "HelixGram.exe" >/dev/null
+          tar -tf dist/HelixGram-linux-x64.tar.xz | grep -F "HelixGram" >/dev/null
+          unzip -Z1 dist/HelixGram-macos-arm64.zip | grep -F "HelixGram.app/" >/dev/null
           mkdir -p release-assets
           mv dist/HelixGram-win64-portable.zip "release-assets/HelixGram-${TAG}-win64-portable.zip"
           mv dist/HelixGram-linux-x64.tar.xz "release-assets/HelixGram-${TAG}-linux-x64.tar.xz"
           mv dist/HelixGram-macos-arm64.zip "release-assets/HelixGram-${TAG}-macos-arm64.zip"
           (cd release-assets && sha256sum HelixGram-* > SHA256SUMS.txt)
+          ls -lh release-assets
           cat release-assets/SHA256SUMS.txt
 
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
           TAG: ${{ inputs.release_tag || github.ref_name }}
+          TARGET_SHA: ${{ github.sha }}
         run: |
           CHECKSUMS=$(cat release-assets/SHA256SUMS.txt)
           cat <<EOF > release-notes.md
@@ -71,11 +112,13 @@ jobs:
           ${CHECKSUMS}
           \`\`\`
           EOF
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" release-assets/* --clobber
-            gh release edit "$TAG" --notes-file release-notes.md
+          if gh release view "$TAG" -R "$REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* -R "$REPO" --clobber
+            gh release edit "$TAG" -R "$REPO" --notes-file release-notes.md
           else
             gh release create "$TAG" release-assets/* \
+              -R "$REPO" \
+              --target "$TARGET_SHA" \
               --title "HelixGram Desktop ${TAG}" \
               --notes-file release-notes.md
           fi
