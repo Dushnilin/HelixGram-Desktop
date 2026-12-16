@@ -1,0 +1,468 @@
+name: Build HelixGram Desktop
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - 'docs/**'
+      - '**.md'
+      - 'LICENSE'
+      - 'LEGAL'
+  workflow_dispatch:
+    inputs:
+      only_cache:
+        description: 'Warm up dependency caches only (skip app build)'
+        required: false
+        default: false
+        type: boolean
+  workflow_call:
+    inputs:
+      only_cache:
+        required: false
+        default: false
+        type: boolean
+      release_tag:
+        required: false
+        default: ''
+        type: string
+
+concurrency:
+  group: helixgram-desktop-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-x64:
+    name: Windows (x64)
+    runs-on: windows-latest
+    timeout-minutes: 350
+    env:
+      PREPARE_PATH: Telegram/build/prepare/prepare.py
+      ONLY_CACHE: ${{ inputs.only_cache == true }}
+    defaults:
+      run:
+        shell: cmd
+    steps:
+      - name: Free up disk space
+        shell: pwsh
+        run: |
+          $before = (Get-PSDrive C).Free / 1GB
+          Get-Service docker -ErrorAction SilentlyContinue | Stop-Service -ErrorAction SilentlyContinue
+          wsl --shutdown 2> $null
+          Remove-Item "C:\Android\android-sdk", "C:\Program Files\dotnet", "C:\Miniconda", "C:\msys64", "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup", "$env:LOCALAPPDATA\Docker", "C:\ProgramData\DockerDesktop", "C:\Program Files\PostgreSQL", "C:\PostgreSQL", "C:\Program Files\MongoDB", "C:\Program Files\MySQL" -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-Item "C:\ghcup", "C:\cabal", "C:\Program Files\LLVM", "C:\vcpkg", "C:\tools\kotlinc", "C:\tools\php", "C:\tools\Apache24", "C:\tools\nginx-*", "C:\selenium", "C:\SeleniumWebDrivers", "C:\Program Files\R", "C:\Program Files (x86)\R", "C:\rtools*", "C:\Program Files\Google\Chrome*", "C:\Program Files\Mozilla Firefox*", "C:\ProgramData\Package Cache" -Recurse -Force -ErrorAction SilentlyContinue
+          Get-ChildItem "C:\ProgramData\Microsoft\VisualStudio\Packages" -Exclude _Instances -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-Item C:\hostedtoolcache\windows\Go*, C:\hostedtoolcache\windows\Ruby*, C:\hostedtoolcache\windows\PyPy*, C:\hostedtoolcache\windows\Java_*, C:\hostedtoolcache\windows\NuGet* -Recurse -Force -ErrorAction SilentlyContinue
+          Write-Host ('Disk C: {0:N1} GB -> {1:N1} GB free' -f $before, ((Get-PSDrive C).Free / 1GB))
+          exit 0
+
+      - name: Prepare directories
+        run: |
+          mkdir %userprofile%\TBuild\Libraries
+          mklink /d %GITHUB_WORKSPACE%\TBuild %userprofile%\TBuild
+          echo TBUILD=%GITHUB_WORKSPACE%\TBuild>>%GITHUB_ENV%
+          echo LibrariesPath=%GITHUB_WORKSPACE%\TBuild\Libraries\win64>>%GITHUB_ENV%
+
+      - name: Get repository name
+        shell: bash
+        run: echo "REPO_NAME=${GITHUB_REPOSITORY##*/}" >> $GITHUB_ENV
+
+      - name: Checkout with submodules
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          fetch-depth: 1
+          path: ${{ env.TBUILD }}\${{ env.REPO_NAME }}
+
+      - name: Compute SDK and cache key
+        shell: bash
+        run: |
+          DOCPATH=$TBUILD/$REPO_NAME/docs/building-win.md
+          SDK="$(grep "SDK version" $DOCPATH | sed -r 's/.*\*\*(.*)\*\* SDK version.*/\1/')"
+          echo "SDK=$SDK" >> $GITHUB_ENV
+          echo "$(sha256sum $TBUILD/$REPO_NAME/$PREPARE_PATH | awk '{ print $1 }')" > CACHE_KEY.txt
+          echo "$SDK" >> CACHE_KEY.txt
+          echo "skip-debug-v1" >> CACHE_KEY.txt
+          echo "CACHE_KEY=$(sha256sum CACHE_KEY.txt | awk '{ print $1 }')" >> $GITHUB_ENV
+          git config --global user.email "ci@helixgram.app"
+          git config --global user.name "HelixGram CI"
+
+      - uses: Eden-CI/msvc-dev-cmd@master
+        name: Setup MSVC x64 toolchain
+        with:
+          arch: x64
+          sdk: ${{ env.SDK }}
+          toolset: '14.44'
+
+      - name: Configure NuGet
+        run: |
+          nuget sources Disable -Name "Microsoft Visual Studio Offline Packages"
+          nuget sources Add -Source https://api.nuget.org/v3/index.json & exit 0
+
+      - name: Restore ThirdParty cache
+        id: cache-third-party
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ env.TBUILD }}\ThirdParty
+          key: win64-relonly-third-party-${{ env.CACHE_KEY }}
+          restore-keys: win64-relonly-third-party-
+
+      - name: Restore Libraries cache
+        id: cache-libs
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ env.LibrariesPath }}
+          key: win64-relonly-libs-${{ env.CACHE_KEY }}
+          restore-keys: win64-relonly-libs-
+
+      - name: Prepare Release Libraries
+        run: |
+          set CARGO_INCREMENTAL=0
+          %TBUILD%\%REPO_NAME%\Telegram\build\prepare\win.bat skip-debug silent
+
+      - name: Prune Libraries for cache
+        shell: bash
+        run: find $LibrariesPath '(' '(' ! '(' -name '*.lib' -o -name '*.a' -o -name '*.exe' -o -name '*.h' -o -name '*.hpp' -o -name '*.inc' -o -name '*.cmake' -o -name '*.pc' -o -path '*/include/*' -o -path '*/objects-*' -o -path '*/cache_keys/*' -o -path '*/patches/*' -o -path '*/nv-codec-headers/*' -o -path '*/src/wallet_engine/*' -o '(' '(' -path '*/tlottie/*' -o -path '*/wallet-engine/*' -o -path '*/tinyasr/*' -o -path '*/tinylid/*' -o -path '*/tmath/*' -o -path '*/tmarkdown/*' ')' ! -path '*/target/*' ')' ')' -type f ')' -o '(' -empty ! -path '*/tlottie/*' ! -path '*/wallet-engine/*' ! -path '*/tinyasr/*' ! -path '*/tinylid/*' ! -path '*/tmath/*' ! -path '*/tmarkdown/*' ')' ')' -delete
+
+      - name: Save ThirdParty cache
+        if: steps.cache-third-party.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ env.TBUILD }}\ThirdParty
+          key: ${{ steps.cache-third-party.outputs.cache-primary-key }}
+
+      - name: Save Libraries cache
+        if: steps.cache-libs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ env.LibrariesPath }}
+          key: ${{ steps.cache-libs.outputs.cache-primary-key }}
+
+      - name: Generate stub DesktopPrivate
+        if: env.ONLY_CACHE != 'true'
+        shell: bash
+        run: |
+          mkdir -p $TBUILD/DesktopPrivate
+          random_key() {
+            printf -- '-----BEGIN RSA PRIVATE KEY-----\\n%s\\n-----END RSA PRIVATE KEY-----\\n' \
+              "$(head -c 96 /dev/urandom | base64 | tr -d '\n')"
+          }
+          printf 'const char *PrivateKey = "%s";\nconst char *PrivateBetaKey = "%s";\n' \
+            "$(random_key)" "$(random_key)" > $TBUILD/DesktopPrivate/packer_private.h
+          printf 'static const char *AlphaPrivateKey = "%s";\n' \
+            "$(random_key)" > $TBUILD/DesktopPrivate/alpha_private.h
+
+      - name: Build HelixGram (Windows x64 Release)
+        if: env.ONLY_CACHE != 'true'
+        env:
+          API_ID: ${{ secrets.TDESKTOP_API_ID || '611335' }}
+          API_HASH: ${{ secrets.TDESKTOP_API_HASH || 'd524b414d21f4d37f08684c1df41ac9c' }}
+        run: |
+          cd %TBUILD%\%REPO_NAME%\Telegram
+          call configure.bat ^
+            x64 ^
+            -D TDESKTOP_API_ID=%API_ID% ^
+            -D TDESKTOP_API_HASH=%API_HASH% ^
+            -D CMAKE_CONFIGURATION_TYPES=Release ^
+            -D DESKTOP_APP_SPECIAL_TARGET=win64 ^
+            -D DESKTOP_APP_ENABLE_LTO=OFF ^
+            -D DESKTOP_APP_DISABLE_AUTOUPDATE=ON ^
+            -D DESKTOP_APP_DISABLE_CRASH_REPORTS=ON
+          cmake --build ..\out --config Release --parallel
+
+      - name: Package Windows Portable ZIP
+        if: env.ONLY_CACHE != 'true'
+        shell: pwsh
+        run: |
+          $outDir = Join-Path $env:TBUILD "$($env:REPO_NAME)\out\Release"
+          $exe = Join-Path $outDir 'HelixGram.exe'
+          if (-not (Test-Path $exe)) {
+            $exe = Get-ChildItem -Path (Join-Path $env:TBUILD "$($env:REPO_NAME)\out") -Recurse -Filter 'HelixGram.exe' | Select-Object -First 1 -ExpandProperty FullName
+          }
+          if (-not $exe -or -not (Test-Path $exe)) { throw 'HelixGram.exe not found!' }
+          $stage = Join-Path $env:RUNNER_TEMP 'stage-win64'
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item $exe (Join-Path $stage 'HelixGram.exe')
+          $modulesDir = Join-Path (Split-Path $exe -Parent) 'modules'
+          if (Test-Path $modulesDir) {
+            Copy-Item -Recurse $modulesDir (Join-Path $stage 'modules')
+          }
+          New-Item -ItemType Directory -Force -Path artifact-win64 | Out-Null
+          Compress-Archive -Path "$stage\*" -DestinationPath "artifact-win64\HelixGram-win64-portable.zip" -CompressionLevel Optimal
+          Get-Item "artifact-win64\HelixGram-win64-portable.zip" | Select-Object Name, Length
+
+      - name: Upload Windows Artifact
+        if: env.ONLY_CACHE != 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: helixgram-win64
+          path: artifact-win64/HelixGram-win64-portable.zip
+          retention-days: 7
+
+  linux-x64:
+    name: Linux (x64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      IMAGE_TAG: helixgram:centos_env
+      ONLY_CACHE: ${{ inputs.only_cache == true }}
+    steps:
+      - name: Checkout with submodules
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Setup ccache & Dockerfile
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-jinja2
+          curl -sSL https://github.com/ccache/ccache/releases/download/v4.13.6/ccache-4.13.6-linux-x86_64-glibc.tar.xz \
+            | sudo tar xJ -C /usr/local/bin --strip-components=1 ccache-4.13.6-linux-x86_64-glibc/ccache
+          echo "CCACHE_DIR=$RUNNER_TEMP/.helix-ccache" >> $GITHUB_ENV
+          cd Telegram/build/docker/centos_env
+          DOCKERFILE=$(DEBUG= LTO= /usr/bin/python3 gen_dockerfile.py)
+          echo "$DOCKERFILE" > Dockerfile
+          rm -rf __pycache__
+
+      - name: Free up disk space
+        uses: jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6
+        with:
+          tool-cache: true
+
+      - name: Set up Docker Buildx
+        id: setup-buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Restore Linux Libraries Docker cache
+        id: cache-libs
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ${{ runner.temp }}/.buildx-cache
+            ${{ runner.temp }}/.mount-cache
+          key: linux-x64-rel-libs-${{ hashFiles('Telegram/build/docker/centos_env/**') }}
+          restore-keys: linux-x64-rel-libs-
+
+      - name: Restore Docker cache mounts
+        uses: reproducible-containers/buildkit-cache-dance@5422eac04292c961a382e0f584ea0f03ad9da723
+        with:
+          builder: ${{ steps.setup-buildx.outputs.name }}
+          cache-dir: ${{ runner.temp }}/.mount-cache
+          dockerfile: Telegram/build/docker/centos_env/Dockerfile
+          skip-extraction: ${{ steps.cache-libs.outputs.cache-hit }}
+
+      - name: Build Linux Libraries Docker image
+        uses: docker/build-push-action@v7
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: false
+        with:
+          context: Telegram/build/docker/centos_env
+          load: ${{ env.ONLY_CACHE != 'true' }}
+          tags: ${{ env.IMAGE_TAG }}
+          cache-from: type=local,src=${{ runner.temp }}/.buildx-cache
+          cache-to: type=local,dest=${{ runner.temp }}/.buildx-cache-new,mode=max
+
+      - name: Rotate Buildx cache
+        run: |
+          rm -rf ${{ runner.temp }}/.buildx-cache
+          mv ${{ runner.temp }}/.buildx-cache{-new,}
+
+      - name: Save Linux Libraries Docker cache
+        if: steps.cache-libs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ${{ runner.temp }}/.buildx-cache
+            ${{ runner.temp }}/.mount-cache
+          key: ${{ steps.cache-libs.outputs.cache-primary-key }}
+
+      - name: Restore ccache
+        if: env.ONLY_CACHE != 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: linux-x64-ccache-${{ github.run_id }}
+          restore-keys: linux-x64-ccache-
+
+      - name: Generate stub DesktopPrivate
+        if: env.ONLY_CACHE != 'true'
+        run: |
+          mkdir -p ../DesktopPrivate
+          random_key() {
+            printf -- '-----BEGIN RSA PRIVATE KEY-----\\n%s\\n-----END RSA PRIVATE KEY-----\\n' \
+              "$(head -c 96 /dev/urandom | base64 | tr -d '\n')"
+          }
+          printf 'const char *PrivateKey = "%s";\nconst char *PrivateBetaKey = "%s";\n' \
+            "$(random_key)" "$(random_key)" > ../DesktopPrivate/packer_private.h
+          printf 'static const char *AlphaPrivateKey = "%s";\n' \
+            "$(random_key)" > ../DesktopPrivate/alpha_private.h
+
+      - name: Build HelixGram (Linux x64 Release)
+        if: env.ONLY_CACHE != 'true'
+        env:
+          API_ID: ${{ secrets.TDESKTOP_API_ID || '611335' }}
+          API_HASH: ${{ secrets.TDESKTOP_API_HASH || 'd524b414d21f4d37f08684c1df41ac9c' }}
+        run: |
+          mkdir -p "$CCACHE_DIR"
+          ccache -z
+          docker run --rm \
+            -u $(id -u) \
+            -v "$PWD:/usr/src/tdesktop" \
+            -v "$PWD/../DesktopPrivate:/usr/src/DesktopPrivate" \
+            -v "${{ env.CCACHE_DIR }}:/var/cache/ccache" \
+            -e CONFIG=Release \
+            -e CCACHE_SLOPPINESS=pch_defines,time_macros \
+            "$IMAGE_TAG" \
+            env -u CCACHE_DISABLE /usr/src/tdesktop/Telegram/build/docker/centos_env/build.sh \
+            -D CMAKE_CONFIGURATION_TYPES=Release \
+            -D DESKTOP_APP_ENABLE_LTO=OFF \
+            -D TDESKTOP_API_ID="$API_ID" \
+            -D TDESKTOP_API_HASH="$API_HASH" \
+            -D DESKTOP_APP_SPECIAL_TARGET=linux \
+            -D DESKTOP_APP_DISABLE_AUTOUPDATE=ON \
+            -D DESKTOP_APP_DISABLE_CRASH_REPORTS=ON
+          ccache -s
+
+      - name: Save ccache
+        if: env.ONLY_CACHE != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: linux-x64-ccache-${{ github.run_id }}
+
+      - name: Package Linux tar.xz
+        if: env.ONLY_CACHE != 'true'
+        run: |
+          BIN=$(find out -maxdepth 3 -type f -name 'HelixGram' | head -n 1)
+          if [ -z "$BIN" ]; then echo "HelixGram binary not found!"; exit 1; fi
+          strip --strip-unneeded "$BIN" || true
+          mkdir -p stage-linux/HelixGram artifact-linux
+          cp "$BIN" stage-linux/HelixGram/HelixGram
+          chmod +x stage-linux/HelixGram/HelixGram
+          tar -cJf artifact-linux/HelixGram-linux-x64.tar.xz -C stage-linux HelixGram
+          ls -lh artifact-linux/HelixGram-linux-x64.tar.xz
+
+      - name: Upload Linux Artifact
+        if: env.ONLY_CACHE != 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: helixgram-linux-x64
+          path: artifact-linux/HelixGram-linux-x64.tar.xz
+          retention-days: 7
+
+  macos-arm64:
+    name: macOS (arm64)
+    runs-on: macos-latest
+    timeout-minutes: 350
+    env:
+      PREPARE_PATH: Telegram/build/prepare/prepare.py
+      TDESKTOP_MAC_TOOLCHAIN: system
+      ONLY_CACHE: ${{ inputs.only_cache == true }}
+    steps:
+      - name: Get repository name
+        run: echo "REPO_NAME=${GITHUB_REPOSITORY##*/}" >> $GITHUB_ENV
+
+      - name: Checkout with submodules
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          fetch-depth: 1
+          path: ${{ env.REPO_NAME }}
+
+      - name: Setup Homebrew & Xcode
+        run: |
+          sudo chown -R "$(whoami)":admin /usr/local/share || true
+          brew update
+          brew install automake libtool meson nasm ninja pkg-config
+          sudo mdutil -a -i off || true
+          sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+          SDKROOT=$(xcrun --sdk macosx --show-sdk-path)
+          MACOSX_DEPLOYMENT_TARGET=$(/usr/libexec/PlistBuddy -c 'Print :SupportedTargets:macosx:MinimumDeploymentTarget' "$SDKROOT/SDKSettings.plist")
+          echo "SDKROOT=$SDKROOT" >> "$GITHUB_ENV"
+          echo "MACOSX_DEPLOYMENT_TARGET=$MACOSX_DEPLOYMENT_TARGET" >> "$GITHUB_ENV"
+          {
+            xcodebuild -version
+            xcrun clang --version
+            echo "MACOSX_DEPLOYMENT_TARGET=$MACOSX_DEPLOYMENT_TARGET"
+            echo "skip-debug-v1"
+          } > MACOS_TOOLCHAIN.txt
+          echo "MACOS_TOOLCHAIN_KEY=$(shasum -a 256 MACOS_TOOLCHAIN.txt | awk '{ print $1 }')" >> "$GITHUB_ENV"
+
+      - name: Restore macOS Libraries cache
+        id: cache-libs
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            Libraries
+            ThirdParty
+          key: macos-relonly-libs-${{ env.MACOS_TOOLCHAIN_KEY }}-${{ hashFiles(format('{0}/Telegram/build/prepare/**', env.REPO_NAME), format('{0}/Telegram/build/qt_version.py', env.REPO_NAME), format('{0}/Telegram/build/build_mac.py', env.REPO_NAME)) }}
+          restore-keys: macos-relonly-libs-${{ env.MACOS_TOOLCHAIN_KEY }}-
+
+      - name: Prepare macOS Release Libraries
+        run: |
+          ./$REPO_NAME/Telegram/build/prepare/mac.sh skip-debug silent
+
+      - name: Prune macOS Libraries for cache
+        run: find Libraries '(' '(' ! '(' -name '*.a' -o -name '*.h' -o -name '*.hpp' -o -name '*.inc' -o -name '*.cmake' -o -name '*.pc' -o -name 'macos_toolchain.json' -o -path '*/include/*' -o -path '*/objects-*' -o -path '*/cache_keys/*' -o -path '*/patches/*' -o -path '*/src/wallet_engine/*' -o '(' '(' -path '*/tlottie/*' -o -path '*/wallet-engine/*' -o -path '*/tinyasr/*' -o -path '*/tinylid/*' -o -path '*/tmath/*' -o -path '*/tmarkdown/*' ')' ! -path '*/target/*' ')' -o -perm +111 ')' -type f ')' -o '(' -empty ! -path '*/tlottie/*' ! -path '*/wallet-engine/*' ! -path '*/tinyasr/*' ! -path '*/tinylid/*' ! -path '*/tmath/*' ! -path '*/tmarkdown/*' ')' ')' -delete
+
+      - name: Save macOS Libraries cache
+        if: steps.cache-libs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            Libraries
+            ThirdParty
+          key: ${{ steps.cache-libs.outputs.cache-primary-key }}
+
+      - name: Generate stub DesktopPrivate
+        if: env.ONLY_CACHE != 'true'
+        run: |
+          mkdir -p DesktopPrivate
+          random_key() {
+            printf -- '-----BEGIN RSA PRIVATE KEY-----\\n%s\\n-----END RSA PRIVATE KEY-----\\n' \
+              "$(head -c 96 /dev/urandom | base64 | tr -d '\n')"
+          }
+          printf 'const char *PrivateKey = "%s";\nconst char *PrivateBetaKey = "%s";\n' \
+            "$(random_key)" "$(random_key)" > DesktopPrivate/packer_private.h
+          printf 'static const char *AlphaPrivateKey = "%s";\n' \
+            "$(random_key)" > DesktopPrivate/alpha_private.h
+
+      - name: Build HelixGram (macOS arm64 Release)
+        if: env.ONLY_CACHE != 'true'
+        env:
+          API_ID: ${{ secrets.TDESKTOP_API_ID || '611335' }}
+          API_HASH: ${{ secrets.TDESKTOP_API_HASH || 'd524b414d21f4d37f08684c1df41ac9c' }}
+        run: |
+          cd $REPO_NAME/Telegram
+          ./configure.sh \
+            -D CMAKE_CONFIGURATION_TYPES=Release \
+            -D CMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO \
+            -D CMAKE_OSX_SYSROOT="$SDKROOT" \
+            -D CMAKE_OSX_DEPLOYMENT_TARGET="$MACOSX_DEPLOYMENT_TARGET" \
+            -D CMAKE_OSX_ARCHITECTURES=arm64 \
+            -D DESKTOP_APP_MAC_ARCH=arm64 \
+            -D TDESKTOP_API_ID="$API_ID" \
+            -D TDESKTOP_API_HASH="$API_HASH" \
+            -D DESKTOP_APP_SPECIAL_TARGET=mac \
+            -D DESKTOP_APP_DISABLE_AUTOUPDATE=ON \
+            -D DESKTOP_APP_DISABLE_CRASH_REPORTS=ON
+          cmake --build ../out --config Release --parallel
+
+      - name: Ad-hoc Sign & Package macOS ZIP
+        if: env.ONLY_CACHE != 'true'
+        run: |
+          APP=$(find "$REPO_NAME/out" -maxdepth 3 -type d -name 'HelixGram.app' | head -n 1)
+          if [ -z "$APP" ]; then echo "HelixGram.app not found!"; exit 1; fi
+          codesign --force --deep --sign - "$APP"
+          mkdir -p artifact-macos
+          ditto -c -k --sequesterRsrc --keepParent "$APP" artifact-macos/HelixGram-macos-arm64.zip
+          ls -lh artifact-macos/HelixGram-macos-arm64.zip
+
+      - name: Upload macOS Artifact
+        if: env.ONLY_CACHE != 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: helixgram-macos-arm64
+          path: artifact-macos/HelixGram-macos-arm64.zip
+          retention-days: 7

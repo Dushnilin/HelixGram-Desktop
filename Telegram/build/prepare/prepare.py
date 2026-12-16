@@ -61,6 +61,7 @@ usedPrefix = os.path.realpath(os.path.join(libsDir, 'local'))
 
 optionsList = [
     'skip-release',
+    'skip-debug',
     'build-stackwalk',
     'qt-asserts',
 ]
@@ -315,6 +316,11 @@ def filterByPlatform(commands):
             #     inscope = True
             if 'release' in scopes:
                 if 'skip-release' in options:
+                    inscope = False
+                elif len(scopes) == 1:
+                    continue
+            if 'debug' in scopes:
+                if 'skip-debug' in options:
                     inscope = False
                 elif len(scopes) == 1:
                     continue
@@ -1581,6 +1587,7 @@ mac:
     ZLIB_LIB=$USED_PREFIX/lib/libz.a
     mkdir out
     cd out
+mac_debug:
     mkdir Debug.x86_64
     cd Debug.x86_64
     cmake \
@@ -1680,7 +1687,7 @@ mac:
     CONFIGURATIONS=-debug
     ASSERTS=
 release:
-    CONFIGURATIONS=-debug-and-release
+    CONFIGURATIONS=""" + ('-release' if 'skip-debug' in options else '-debug-and-release') + """
 mac_asserts:
     ASSERTS=-force-asserts
 mac:
@@ -1742,7 +1749,7 @@ win:
     SET CONFIGURATIONS=-debug
     SET ASSERTS=
 release:
-    SET CONFIGURATIONS=-debug-and-release
+    SET CONFIGURATIONS=""" + ('-release' if 'skip-debug' in options else '-debug-and-release') + """
 win_asserts:
     SET ASSERTS=-force-asserts
 win:
@@ -1828,8 +1835,9 @@ win:
         -DTG_OWT_OPENH264_INCLUDE_PATH=$OPENH264_PATH \
         -DTG_OWT_FFMPEG_INCLUDE_PATH=$FFMPEG_PATH \
         -DTG_OWT_DAV1D_INCLUDE_PATH=$DAV1D_PATH
+win_debug:
     cmake --build out --config Debug
-release:
+win_release:
     cmake --build out --config Release
 mac:
     MOZJPEG_PATH=$USED_PREFIX/include
@@ -1840,6 +1848,7 @@ mac:
     DAV1D_PATH=$USED_PREFIX/include
     mkdir out
     cd out
+mac_debug:
     mkdir Debug.x86_64
     cd Debug.x86_64
     cmake \
@@ -1874,7 +1883,7 @@ mac:
     cd ..
     mkdir Debug
     lipo -create Debug.arm64/libtg_owt.a Debug.x86_64/libtg_owt.a -output Debug/libtg_owt.a
-release:
+mac_release:
     mkdir Release.x86_64
     cd Release.x86_64
     cmake \

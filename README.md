@@ -1,104 +1,35 @@
-# [Telegram Desktop][telegram_desktop] – Official Messenger
+<p align="center">
+  <img src="docs/helixgram-icon.png" alt="HelixGram Desktop" width="128" height="128" />
+</p>
 
-This is the complete source code and the build instructions for the official [Telegram][telegram] messenger desktop client, based on the [Telegram API][telegram_api] and the [MTProto][telegram_proto] secure protocol.
+<h1 align="center">HelixGram Desktop</h1>
 
-[![Version](https://badge.fury.io/gh/telegramdesktop%2Ftdesktop.svg)](https://github.com/telegramdesktop/tdesktop/releases)
-[![Build Status](https://github.com/telegramdesktop/tdesktop/workflows/Windows./badge.svg)](https://github.com/telegramdesktop/tdesktop/actions)
-[![Build Status](https://github.com/telegramdesktop/tdesktop/workflows/MacOS./badge.svg)](https://github.com/telegramdesktop/tdesktop/actions)
-[![Build Status](https://github.com/telegramdesktop/tdesktop/workflows/Linux./badge.svg)](https://github.com/telegramdesktop/tdesktop/actions)
-[![Built with Depot](https://img.shields.io/badge/Built%20with-Depot.dev-46A75A)](https://depot.dev)
+<p align="center">
+  Custom cross-platform Telegram Desktop client (Windows x64, Linux x64, macOS arm64) built on official Telegram Desktop <code>7.5.3</code> with the <strong>HelixGram+</strong> suite and continuous upstream sync.
+</p>
 
-[![Preview of Telegram Desktop][preview_image]][preview_image_url]
+<p align="center">
+  <a href="https://github.com/Dushnilin/HelixGram-Desktop/releases"><strong>Download Latest Release</strong></a>
+  &nbsp;·&nbsp;
+  <a href="https://github.com/Dushnilin/HelixGram"><strong>HelixGram Android</strong></a>
+</p>
 
-The source code is published under GPLv3 with OpenSSL exception, the license is available [here][license].
+## Features
 
-## Supported systems
+- **Isolated desktop identity** — custom HelixGram icons, separate data folder (`HelixGram Desktop` / `HelixGramDesktop`), and independent app IDs so it runs cleanly alongside official Telegram Desktop.
+- **Built-in GitHub Releases Auto-Updater** — checks `Dushnilin/HelixGram-Desktop` releases directly, verifies SHA-256 checksums, and downloads/launches updates without relying on third-party servers.
+- **HelixGram+ Suite** (isolated in `Telegram/SourceFiles/helix/`):
+  - **Ghost Mode & Local History** — stay invisible (block read receipts, typing/online status, story views) and keep a local database of deleted & edited messages with a global feed across all chats.
+  - **Content Freedom** — bypass `noforwards` copy/save restrictions, Smart Re-upload Forward from restricted chats, save one-time TTL media, and full sponsored/ad blocking.
+  - **HelixArchive (ZIP Chat Export)** — export any chat (including restricted chats) into `.zip` with offline interactive HTML, JSON, LLM-ready Markdown, merged deleted/edited history, and optional WinZip AES-256 encryption.
+  - **AI Tools** — chat summary with clickable jump links, AI Compose rewrite/translate assistant, and voice/video transcription takeaways via OpenAI-compatible, Gemini, or local Ollama endpoints.
+  - **Privacy & Power QoL** — Hidden Chats Vault (PIN-unlocked via search), EXIF/GPS metadata stripping when sending images as files, automatic URL tracker cleaning (`utm_*`, `fbclid`, `yclid`, etc.), local contact/chat notes (sync-compatible with HelixGram Android), and local profile change history.
 
-The latest version is available for
+## Releases & CI
 
-* [Windows 7 and above (64 bit)](https://telegram.org/dl/desktop/win64) ([portable](https://telegram.org/dl/desktop/win64_portable))
-* [Windows 7 and above (32 bit)](https://telegram.org/dl/desktop/win) ([portable](https://telegram.org/dl/desktop/win_portable))
-* [macOS 10.13 and above](https://telegram.org/dl/desktop/mac)
-* [Linux static build for 64 bit](https://telegram.org/dl/desktop/linux)
-* [Snap](https://snapcraft.io/telegram-desktop)
-* [Flatpak](https://flathub.org/apps/details/org.telegram.desktop)
+- **Build & Cache (`.github/workflows/build.yml`)** — caches Release-only native libraries (`Qt6`, `FFmpeg`, `tg_owt`, `OpenSSL`, Rust crates) separately for Windows x64, Linux x64 (Docker `centos_env` + `ccache`), and macOS arm64.
+- **Release (`.github/workflows/release.yml`)** — builds and publishes `win64-portable.zip`, `linux-x64.tar.xz`, `macos-arm64.zip`, and `SHA256SUMS.txt` on every `v*` tag.
 
-## Old system versions
+## License
 
-Version **4.9.9** was the last that supports older systems
-
-* [macOS 10.12](https://github.com/telegramdesktop/tdesktop/releases/tag/v4.9.9)
-* [Linux with glibc < 2.28 static build](https://github.com/telegramdesktop/tdesktop/releases/tag/v4.9.9)
-
-Version **2.4.4** was the last that supports older systems
-
-* [OS X 10.10 and 10.11](https://updates.tdesktop.com/tosx/tsetup-osx.2.4.4.dmg)
-* [Linux static build for 32 bit](https://updates.tdesktop.com/tlinux32/tsetup32.2.4.4.tar.xz)
-
-Version **1.8.15** was the last that supports older systems
-
-* [Windows XP and Vista](https://updates.tdesktop.com/tsetup/tsetup.1.8.15.exe) ([portable](https://updates.tdesktop.com/tsetup/tportable.1.8.15.zip))
-* [OS X 10.8 and 10.9](https://updates.tdesktop.com/tmac/tsetup.1.8.15.dmg)
-* [OS X 10.6 and 10.7](https://updates.tdesktop.com/tmac32/tsetup32.1.8.15.dmg)
-
-## Third-party
-
-* Qt 6 ([LGPL](http://doc.qt.io/qt-6/lgpl.html)) slightly patched
-* OpenSSL 3.2.1 ([Apache License 2.0](https://openssl-library.org/source/license/apache-license-2.0.txt))
-* WebRTC ([New BSD License](https://github.com/desktop-app/tg_owt/blob/master/LICENSE))
-* zlib ([zlib License](http://www.zlib.net/zlib_license.html))
-* LZMA SDK 9.20 ([public domain](http://www.7-zip.org/sdk.html))
-* liblzma ([public domain](http://tukaani.org/xz/))
-* Google Breakpad ([License](https://chromium.googlesource.com/breakpad/breakpad/+/master/LICENSE))
-* Google Crashpad ([Apache License 2.0](https://chromium.googlesource.com/crashpad/crashpad/+/master/LICENSE))
-* GYP ([BSD License](https://github.com/bnoordhuis/gyp/blob/master/LICENSE))
-* Ninja ([Apache License 2.0](https://github.com/ninja-build/ninja/blob/master/COPYING))
-* OpenAL Soft ([LGPL](https://github.com/kcat/openal-soft/blob/master/COPYING))
-* Opus codec ([BSD License](http://www.opus-codec.org/license/))
-* FFmpeg ([LGPL](https://www.ffmpeg.org/legal.html))
-* Guideline Support Library ([MIT License](https://github.com/Microsoft/GSL/blob/master/LICENSE))
-* Range-v3 ([Boost License](https://github.com/ericniebler/range-v3/blob/master/LICENSE.txt))
-* Open Sans font ([Apache License 2.0](http://www.apache.org/licenses/LICENSE-2.0.html))
-* Vazirmatn font ([SIL Open Font License 1.1](https://github.com/rastikerdar/vazirmatn/blob/master/OFL.txt))
-* Emoji alpha codes ([MIT License](https://github.com/emojione/emojione/blob/master/extras/alpha-codes/LICENSE.md))
-* xxHash ([BSD License](https://github.com/Cyan4973/xxHash/blob/dev/LICENSE))
-* QR Code generator ([MIT License](https://github.com/nayuki/QR-Code-generator#license))
-* CMake ([New BSD License](https://github.com/Kitware/CMake/blob/master/Copyright.txt))
-* Hunspell ([LGPL](https://github.com/hunspell/hunspell/blob/master/COPYING.LESSER))
-* zxcvbn-c ([MIT License](https://github.com/tsyrogit/zxcvbn-c/blob/master/LICENSE.txt))
-* twidget ([BSD 3-Clause License](https://github.com/TelegramMessenger/twidget/blob/main/LICENSE))
-* litehtml ([BSD 3-Clause License](https://github.com/litehtml/litehtml/blob/master/LICENSE))
-* Gumbo ([Apache License 2.0](https://github.com/google/gumbo-parser/blob/master/COPYING))
-* Nova ([Mozilla Public License 2.0](https://github.com/trynova/nova/blob/main/LICENSE.md))
-* FrequencyWords by Hermit Dave ([Creative Commons Attribution-ShareAlike 4.0](https://creativecommons.org/licenses/by-sa/4.0/))
-
-## Build instructions
-
-* [Windows][win]
-* [macOS][mac]
-* [GNU/Linux using Docker][linux]
-
-[//]: # (LINKS)
-[telegram]: https://telegram.org
-[telegram_desktop]: https://desktop.telegram.org
-[telegram_api]: https://core.telegram.org
-[telegram_proto]: https://core.telegram.org/mtproto
-[license]: LICENSE
-[win]: docs/building-win.md
-[mac]: docs/building-mac.md
-[linux]: docs/building-linux.md
-[preview_image]: https://github.com/telegramdesktop/tdesktop/blob/dev/docs/assets/preview.png "Preview of Telegram Desktop"
-[preview_image_url]: https://raw.githubusercontent.com/telegramdesktop/tdesktop/dev/docs/assets/preview.png
-
-## Thanks to
-
-<a href="https://depot.dev">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://depot.dev/assets/brand/1693758816/depot-logo-horizontal-on-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="https://depot.dev/assets/brand/1693758816/depot-logo-horizontal-on-light.svg">
-    <img alt="Depot" src="https://depot.dev/assets/brand/1693758816/depot-logo-horizontal-on-light.svg" width="150">
-  </picture>
-</a>
-
-CI infrastructure sponsored by [Depot](https://depot.dev) — fast GitHub Actions runners.
-
+HelixGram Desktop is licensed under the GNU General Public License v3.0 (with OpenSSL exception). See [LICENSE](LICENSE) for details.
