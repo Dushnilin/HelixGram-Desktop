@@ -28,7 +28,7 @@ on:
         type: string
 
 concurrency:
-  group: helixgram-desktop-build-${{ github.ref }}
+  group: helixgram-desktop-build-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
