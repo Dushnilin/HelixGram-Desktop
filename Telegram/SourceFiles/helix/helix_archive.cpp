@@ -413,7 +413,7 @@ void ShowArchiveBox(
 			if (ok && state->wantMedia) {
 				for (const auto &r : ordered) {
 					if (!r.mediaFile.isEmpty() && !r.mediaDiskPath.isEmpty()) {
-						zip.addFile(r.mediaFile, r.mediaDiskPath);
+						[[maybe_unused]] const auto added = zip.addFile(r.mediaFile, r.mediaDiskPath);
 					}
 				}
 			}

@@ -45,7 +45,8 @@ void ShowVaultBox(not_null<Window::SessionController*> controller) {
 			object_ptr<Ui::VerticalLayout>(box),
 			style::margins());
 
-		const auto rebuild = [=] {
+		const auto rebuild = std::make_shared<Fn<void()>>();
+		*rebuild = [=] {
 			while (list->count() > 0) {
 				delete list->widgetAt(0);
 			}
@@ -87,13 +88,13 @@ void ShowVaultBox(not_null<Window::SessionController*> controller) {
 				unhideBtn->setClickedCallback([=] {
 					Config::Instance().setPeerHidden(rawId, false);
 					controller->showToast(Tr(u"Chat restored to list"_q, u"Чат возвращён в список"_q));
-					rebuild();
+					(*rebuild)();
 				});
 				Ui::AddDivider(list);
 			}
 		};
 
-		rebuild();
+		(*rebuild)();
 
 		box->addLeftButton(rpl::single(Tr(u"Change PIN"_q, u"Изменить PIN"_q)), [=] {
 			ShowVaultPinBox(controller);

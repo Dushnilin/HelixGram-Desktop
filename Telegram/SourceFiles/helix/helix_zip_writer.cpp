@@ -127,7 +127,7 @@ ZipWriter::ZipWriter(const QString &filePath, const QString &password)
 
 ZipWriter::~ZipWriter() {
 	if (_opened && !_finished) {
-		finish();
+		[[maybe_unused]] const auto ok = finish();
 	}
 }
 
