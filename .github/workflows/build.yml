@@ -142,14 +142,14 @@ jobs:
         uses: actions/cache/save@v6
         with:
           path: ${{ env.TBUILD }}\ThirdParty
-          key: ${{ success() && steps.cache-third-party.outputs.cache-primary-key || format('{0}-partial-{1}', steps.cache-third-party.outputs.cache-primary-key, github.run_id) }}
+          key: ${{ job.status == 'success' && steps.cache-third-party.outputs.cache-primary-key || format('{0}-partial-{1}', steps.cache-third-party.outputs.cache-primary-key, github.run_id) }}
 
       - name: Save Libraries cache
         if: always() && steps.cache-libs.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: ${{ env.LibrariesPath }}
-          key: ${{ success() && steps.cache-libs.outputs.cache-primary-key || format('{0}-partial-{1}', steps.cache-libs.outputs.cache-primary-key, github.run_id) }}
+          key: ${{ job.status == 'success' && steps.cache-libs.outputs.cache-primary-key || format('{0}-partial-{1}', steps.cache-libs.outputs.cache-primary-key, github.run_id) }}
 
       - name: Generate stub DesktopPrivate
         if: env.ONLY_CACHE != 'true'
