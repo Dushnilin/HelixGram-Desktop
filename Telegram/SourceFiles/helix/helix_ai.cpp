@@ -74,7 +74,7 @@ QString ExtractTextTranscript(
 		return a->id < b->id;
 	});
 	QString out;
-	for (const auto item : items) {
+	for (const auto &item : items) {
 		auto txt = item->originalText().text.trimmed();
 		if (txt.isEmpty()) {
 			continue;

@@ -247,7 +247,7 @@ void CopyFormattedTranscript(
 		return a->id < b->id;
 	});
 	QString out;
-	for (const auto item : sorted) {
+	for (const auto &item : sorted) {
 		const auto ts = QDateTime::fromSecsSinceEpoch(static_cast<qint64>(item->date()))
 			.toString(u"yyyy-MM-dd HH:mm"_q);
 		auto body = item->originalText().text;
