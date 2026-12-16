@@ -204,26 +204,28 @@ jobs:
             -D DESKTOP_APP_DISABLE_AUTOUPDATE=ON ^
             -D DESKTOP_APP_DISABLE_CRASH_REPORTS=ON
 
-      - name: Cap MSVC /MP concurrency to /MP2
+      - name: Build HelixGram (Windows x64 Release)
         if: env.ONLY_CACHE != 'true'
         shell: pwsh
         run: |
           $outDir = Join-Path $env:TBUILD "$($env:REPO_NAME)\out"
-          $patched = 0
-          Get-ChildItem -Path $outDir -Recurse -Filter '*.vcxproj' | ForEach-Object {
-            $c = Get-Content $_.FullName -Raw
-            if ($c -match '/MP\b') {
-              Set-Content -Path $_.FullName -Value ($c -replace '/MP\b', '/MP2') -NoNewline
-              $patched++
+          $prevObjs = 0
+          for ($pass = 1; $pass -le 4; $pass++) {
+            $mFlag = if ($pass -eq 1) { '/m:2' } else { '/m:1' }
+            Write-Host "=== Pass ${pass}: incremental Release build ($mFlag, CL_MPCount=3) ==="
+            & cmake --build $outDir --config Release -- $mFlag /p:PreferredToolArchitecture=x64 /p:CL_MPCount=3
+            if ($LASTEXITCODE -eq 0) {
+              exit 0
             }
+            $curObjs = (Get-ChildItem -Path $outDir -Recurse -Filter '*.obj' -ErrorAction SilentlyContinue | Measure-Object).Count
+            Write-Host "Pass ${pass} exited with code $LASTEXITCODE (compiled .obj count: $prevObjs -> $curObjs)"
+            if ($pass -gt 1 -and $curObjs -le $prevObjs) {
+              Write-Host "No new .obj files produced; stopping retries."
+              exit $LASTEXITCODE
+            }
+            $prevObjs = $curObjs
           }
-          Write-Host "Patched $patched .vcxproj files: /MP -> /MP2"
-
-      - name: Build HelixGram (Windows x64 Release)
-        if: env.ONLY_CACHE != 'true'
-        run: |
-          cd %TBUILD%\%REPO_NAME%\Telegram
-          cmake --build ..\out --config Release -- /m:1 /p:PreferredToolArchitecture=x64 /p:CL_MPCount=2
+          exit 1
 
       - name: Package Windows Portable ZIP
         if: env.ONLY_CACHE != 'true'
