@@ -7,6 +7,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "data/data_user.h"
 
+#include "helix/helix_config.h"
+#include "helix/helix_notes.h"
+
 #include "api/api_credits.h"
 #include "api/api_global_privacy.h"
 #include "api/api_peer_photo.h"
@@ -456,6 +459,7 @@ void UserData::setName(
 		const QString &newLastName,
 		const QString &newPhoneName,
 		const QString &newUsername) {
+	const auto oldFullName = langFullName(firstName, lastName);
 	bool changeName = !newFirstName.isEmpty() || !newLastName.isEmpty();
 
 	if (changeName && newFirstName.trimmed().isEmpty()) {
@@ -468,6 +472,10 @@ void UserData::setName(
 		}
 	}
 	const auto newFullName = langFullName(firstName, lastName);
+	if (changeName && !oldFullName.isEmpty() && oldFullName != newFullName) {
+		Helix::ProfileHistoryStore::Instance().recordChange(
+			id.value, u"name"_q, oldFullName, newFullName);
+	}
 	updateNameDelayed(newFullName, newPhoneName, newUsername);
 }
 
@@ -477,6 +485,11 @@ void UserData::setUsernames(const Data::Usernames &newUsernames) {
 	_username.setUsernames(newUsernames);
 	const auto nowUsername = username();
 	const auto nowUsernames = usernames();
+	if (!wasUsername.isEmpty() && wasUsername != nowUsername) {
+		Helix::ProfileHistoryStore::Instance().recordChange(
+			id.value, u"username"_q, u"@"_q + wasUsername,
+			nowUsername.isEmpty() ? u"—"_q : (u"@"_q + nowUsername));
+	}
 	session().changes().peerUpdated(
 		this,
 		UpdateFlag()
@@ -489,7 +502,13 @@ void UserData::setUsernames(const Data::Usernames &newUsernames) {
 }
 
 void UserData::setUsername(const QString &username) {
+	const auto was = this->username();
 	_username.setUsername(username);
+	if (!was.isEmpty() && was != username) {
+		Helix::ProfileHistoryStore::Instance().recordChange(
+			id.value, u"username"_q, u"@"_q + was,
+			username.isEmpty() ? u"—"_q : (u"@"_q + username));
+	}
 }
 
 void UserData::setPhone(const QString &newPhone) {
@@ -758,6 +777,9 @@ bool UserData::readDatesPrivate() const {
 }
 
 bool UserData::allowsForwarding() const {
+	if (Helix::Config::AllowSaveRestricted()) {
+		return true;
+	}
 	return !(flags() & Flag::NoForwardsMyEnabled)
 		&& !(flags() & Flag::NoForwardsPeerEnabled);
 }
@@ -1046,7 +1068,14 @@ void ApplyUserUpdate(
 		: update.is_phone_calls_available()
 		? UserData::CallsStatus::Enabled
 		: UserData::CallsStatus::Disabled);
-	user->setAbout(qs(update.vabout().value_or_empty()));
+	const auto oldAbout = user->about();
+	const auto newAbout = qs(update.vabout().value_or_empty());
+	if (!oldAbout.isEmpty() && oldAbout != newAbout) {
+		Helix::ProfileHistoryStore::Instance().recordChange(
+			user->id.value, u"bio"_q, oldAbout,
+			newAbout.isEmpty() ? u"—"_q : newAbout);
+	}
+	user->setAbout(newAbout);
 	user->setCommonChatsCount(update.vcommon_chats_count().v);
 	user->setPeerGiftsCount(update.vstargifts_count().value_or_empty());
 	user->setMainProfileTab(Data::ParseProfileTab(update.vmain_tab()));

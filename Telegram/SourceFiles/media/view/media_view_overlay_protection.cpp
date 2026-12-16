@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "media/view/media_view_overlay_widget.h"
 
+#include "helix/helix_config.h"
+
 #include "data/data_story.h"
 #include "history/history.h"
 #include "history/history_item.h"
@@ -21,6 +23,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 namespace Media::View {
 
 bool OverlayWidget::contentNeedsScreenshotProtection() const {
+	if (Helix::Config::AllowScreenshotsEverywhere()) {
+		return false;
+	}
 	if (const auto story = _stories ? _stories->story() : nullptr) {
 		return story->forbidsForward();
 	}

@@ -2944,6 +2944,27 @@ PRIVATE
     settings.cpp
     settings.h
     stdafx.h
+    helix/helix_ai.cpp
+    helix/helix_ai.h
+    helix/helix_archive.cpp
+    helix/helix_archive.h
+    helix/helix_config.cpp
+    helix/helix_config.h
+    helix/helix_freedom.cpp
+    helix/helix_freedom.h
+    helix/helix_history_store.cpp
+    helix/helix_history_store.h
+    helix/helix_notes.cpp
+    helix/helix_notes.h
+    helix/helix_settings.cpp
+    helix/helix_settings.h
+    helix/helix_updater.cpp
+    helix/helix_updater.h
+    helix/helix_vault.cpp
+    helix/helix_vault.h
+    helix/helix_version.h
+    helix/helix_zip_writer.cpp
+    helix/helix_zip_writer.h
     tray_accounts_menu.h
     tray.cpp
     tray.h

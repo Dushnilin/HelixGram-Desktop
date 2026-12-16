@@ -7,6 +7,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "history/history_item.h"
 
+#include "helix/helix_config.h"
+#include "helix/helix_history_store.h"
+
 #include "api/api_premium.h"
 #include "api/api_sensitive_content.h"
 #include "api/api_text_entities.h"
@@ -2558,6 +2561,13 @@ void HistoryItem::applyEdition(HistoryMessageEdition &&edition) {
 		setServiceText(std::move(serviceText));
 		addToSharedMediaIndex();
 	} else {
+		const auto prevText = originalText().text;
+		if (!prevText.isEmpty() && prevText != updatedText.text) {
+			Helix::HistoryStore::Instance().recordEdited(
+				this,
+				prevText,
+				edition.editDate);
+		}
 		setText(std::move(updatedText));
 		addToSharedMediaIndex();
 	}
@@ -3519,15 +3529,24 @@ bool HistoryItem::canStopPoll() const {
 	return canBeEdited() && isRegular();
 }
 
-bool HistoryItem::forbidsForward() const {
+bool HistoryItem::forbidsForwardRaw() const {
 	return (_flags & MessageFlag::NoForwards);
+}
+
+bool HistoryItem::forbidsForward() const {
+	if (Helix::Config::AllowSaveRestricted()) {
+		return false;
+	}
+	return forbidsForwardRaw();
 }
 
 bool HistoryItem::forbidsSaving() const {
 	if (forbidsForward()) {
 		return true;
 	} else if (_media && _media->ttlSeconds()) {
-		return true;
+		if (!Helix::Config::AllowSaveTtlMedia()) {
+			return true;
+		}
 	} else if (const auto invoice = _media ? _media->invoice() : nullptr) {
 		return HasExtendedMedia(*invoice);
 	}

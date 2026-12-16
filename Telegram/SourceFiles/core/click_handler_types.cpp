@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "core/click_handler_types.h"
 
+#include "helix/helix_freedom.h"
+
 #include "api/api_feed_events.h"
 #include "apiwrap.h"
 #include "base/qt/qt_key_modifiers.h"
@@ -452,11 +454,11 @@ QString HiddenUrlClickHandler::copyToClipboardText() const {
 	const auto originalExternal = UrlClickHandler::ExternalUrlFromInternalUrl(
 		original);
 	if (!originalExternal.isEmpty()) {
-		return originalExternal;
+		return Helix::CleanTrackingUrl(originalExternal);
 	}
 	const auto value = url();
 	const auto external = UrlClickHandler::ExternalUrlFromInternalUrl(value);
-	return external.isEmpty() ? value : external;
+	return Helix::CleanTrackingUrl(external.isEmpty() ? value : external);
 }
 
 QString HiddenUrlClickHandler::copyToClipboardContextItemText() const {

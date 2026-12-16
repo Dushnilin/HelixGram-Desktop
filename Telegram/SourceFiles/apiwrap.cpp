@@ -7,6 +7,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "apiwrap.h"
 
+#include "helix/helix_config.h"
+#include "helix/helix_freedom.h"
+
 #include "api/api_ai_compose_styles.h"
 #include "api/api_attached_stickers.h"
 #include "api/api_authorizations.h"
@@ -1527,6 +1530,9 @@ void ApiWrap::migrateFail(not_null<PeerData*> peer, const QString &error) {
 
 void ApiWrap::markContentsRead(
 		const base::flat_set<not_null<HistoryItem*>> &items) {
+	if (Helix::Config::GhostReadReceipts()) {
+		return;
+	}
 	auto markedIds = QVector<MTPint>();
 	auto channelMarkedIds = base::flat_map<
 		not_null<ChannelData*>,
@@ -1558,6 +1564,9 @@ void ApiWrap::markContentsRead(
 }
 
 void ApiWrap::markContentsRead(not_null<HistoryItem*> item) {
+	if (Helix::Config::GhostReadReceipts()) {
+		return;
+	}
 	if (!item->markContentsRead(true) || !item->isRegular()) {
 		return;
 	}
@@ -4115,6 +4124,8 @@ FullMsgId ApiWrap::forwardMessages(
 		const auto item = *i;
 		if (item->isSavedMusicItem()) {
 			SendExistingDocument(MessageToSend(action), item->media()->document());
+			i = draft.items.erase(i);
+		} else if (Helix::SmartForwardIfRestricted(item, action)) {
 			i = draft.items.erase(i);
 		} else {
 			++i;

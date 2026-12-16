@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "data/data_stories.h"
 
+#include "helix/helix_config.h"
+
 #include "apiwrap.h"
 #include "base/const_string.h"
 #include "base/unixtime.h"
@@ -1468,6 +1470,11 @@ void Stories::checkQuitPreventFinished() {
 
 void Stories::sendMarkAsReadRequests() {
 	_markReadTimer.cancel();
+	if (Helix::Config::GhostStoryViews()) {
+		_markReadPending.clear();
+		checkQuitPreventFinished();
+		return;
+	}
 	for (auto i = begin(_markReadPending); i != end(_markReadPending);) {
 		const auto peerId = *i;
 		if (_markReadRequests.contains(peerId)) {
@@ -1484,6 +1491,11 @@ void Stories::sendMarkAsReadRequests() {
 
 void Stories::sendIncrementViewsRequests() {
 	if (_incrementViewsPending.empty()) {
+		return;
+	}
+	if (Helix::Config::GhostStoryViews()) {
+		_incrementViewsPending.clear();
+		checkQuitPreventFinished();
 		return;
 	}
 	struct Prepared {

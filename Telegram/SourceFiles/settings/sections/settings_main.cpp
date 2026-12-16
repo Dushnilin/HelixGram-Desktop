@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "settings/sections/settings_main.h"
 
+#include "helix/helix_settings.h"
+
 #include "api/api_cloud_password.h"
 #include "api/api_credits.h"
 #include "api/api_global_privacy.h"
@@ -363,6 +365,18 @@ void BuildSectionButtons(SectionBuilder &builder) {
 	const auto session = builder.session();
 	const auto controller = builder.controller();
 	const auto showOther = builder.showOther();
+
+	builder.addButton({
+		.title = rpl::single(u"HelixGram+"_q),
+		.icon = { &st::menuIconSettings },
+		.onClick = [=] {
+			Helix::ShowSettingsBox(controller);
+		},
+		.keywords = {
+			u"helix"_q, u"ghost"_q, u"archive"_q, u"zip"_q,
+			u"ai"_q, u"vault"_q, u"notes"_q, u"update"_q,
+		},
+	});
 
 	if (!session->supportMode()) {
 		builder.addButton({

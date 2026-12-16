@@ -7,6 +7,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "history/view/controls/history_view_compose_controls.h"
 
+#include "helix/helix_ai.h"
+#include "helix/helix_config.h"
+
 #include "api/api_chat_participants.h"
 #include "api/api_compose_with_ai.h"
 #include "api/api_forward_reply.h"
@@ -5706,6 +5709,19 @@ bool ComposeControls::updateLikeShown() {
 void ComposeControls::showAiComposeBox() {
 	const auto text = prepareTextForEditMsg();
 	if (text.text.isEmpty()) {
+		return;
+	}
+	if (Helix::Config::AiComposeEnabled() && _regularWindow) {
+		Helix::ShowAiComposeBox(
+			_regularWindow,
+			text.text,
+			crl::guard(_wrap.get(), [=](const QString &result) {
+				const auto action = Ui::InputField::HistoryAction::NewEntry;
+				setFieldText(
+					{ result, {} },
+					TextUpdateEvent::SaveDraft,
+					action);
+			}));
 		return;
 	}
 	auto send = Fn<void(TextWithEntities, Api::SendOptions, Fn<void()>)>();

@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "api/api_updates.h"
 
+#include "helix/helix_config.h"
+
 #include "api/api_ai_compose_styles.h"
 #include "api/api_authorizations.h"
 #include "api/api_chat_participants.h"
@@ -1104,6 +1106,9 @@ void Updates::updateOnline(crl::time lastNonIdleTime, bool gotOtherOffline) {
 		}
 	}
 	auto ms = crl::now();
+	if (Helix::Config::GhostOnline() && isOnline) {
+		isOnline = false;
+	}
 	if (isOnline != _lastWasOnline
 		|| (isOnline && _lastSetOnline + config.onlineUpdatePeriod <= ms)
 		|| (isOnline && gotOtherOffline)) {

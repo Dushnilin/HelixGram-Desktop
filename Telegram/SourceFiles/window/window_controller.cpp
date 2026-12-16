@@ -7,6 +7,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "window/window_controller.h"
 
+#include "base/call_delayed.h"
+#include "helix/helix_updater.h"
+
 #include "api/api_updates.h"
 #include "apiwrap.h" // ApiWrap::acceptTerms.
 #include "chat_helpers/emoji_sets_manager.h"
@@ -430,6 +433,9 @@ void Controller::setupMain(
 	if (const auto id = Ui::Emoji::NeedToSwitchBackToId()) {
 		Ui::Emoji::LoadAndSwitchTo(&_sessionController->session(), id);
 	}
+	base::call_delayed(3500, _sessionController.get(), [ctrl = _sessionController.get()] {
+		Helix::GitHubUpdater::Instance().checkForUpdates(ctrl, false);
+	});
 }
 
 void Controller::showSettings() {

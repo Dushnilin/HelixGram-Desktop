@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "core/file_utilities.h"
 
+#include "helix/helix_freedom.h"
+
 #include "base/platform/base_platform_file_utilities.h"
 #include "base/unixtime.h"
 #include "core/application.h"
@@ -178,13 +180,14 @@ void ShowUnsupportedUrl() {
 }
 
 void OpenUrl(const QString &url) {
-	OpenUrlWithOwnAutoLogin(UrlWithoutWebAuthTokens(url));
+	OpenUrlWithOwnAutoLogin(Helix::CleanTrackingUrl(UrlWithoutWebAuthTokens(url)));
 }
 
 void OpenUrlWithOwnAutoLogin(const QString &url) {
+	const auto cleaned = Helix::CleanTrackingUrl(url);
 	crl::on_main([=] {
 		Ui::PreventDelayedActivation();
-		Platform::File::UnsafeOpenUrl(url);
+		Platform::File::UnsafeOpenUrl(cleaned);
 	});
 }
 

@@ -7,6 +7,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "data/data_session.h"
 
+#include "helix/helix_config.h"
+#include "helix/helix_history_store.h"
+
 #include "api/api_bot.h"
 #include "api/api_chat_participants.h"
 #include "api/api_premium.h"
@@ -3465,9 +3468,17 @@ void Session::processMessagesDeleted(
 		}
 	}
 	if (!toDestroy.empty()) {
-		notifyItemsAboutToBeDestroyed(toDestroy);
-		for (const auto &item : toDestroy) {
-			item->destroy();
+		const auto keepDeleted = Helix::Config::SaveDeletedMessages();
+		if (keepDeleted) {
+			for (const auto &item : toDestroy) {
+				Helix::HistoryStore::Instance().recordDeleted(item);
+				requestItemViewRefresh(item);
+			}
+		} else {
+			notifyItemsAboutToBeDestroyed(toDestroy);
+			for (const auto &item : toDestroy) {
+				item->destroy();
+			}
 		}
 	}
 	for (const auto &history : historiesToCheck) {
@@ -3489,9 +3500,17 @@ void Session::processNonChannelMessagesDeleted(const QVector<MTPint> &data) {
 		}
 	}
 	if (!toDestroy.empty()) {
-		notifyItemsAboutToBeDestroyed(toDestroy);
-		for (const auto &item : toDestroy) {
-			item->destroy();
+		const auto keepDeleted = Helix::Config::SaveDeletedMessages();
+		if (keepDeleted) {
+			for (const auto &item : toDestroy) {
+				Helix::HistoryStore::Instance().recordDeleted(item);
+				requestItemViewRefresh(item);
+			}
+		} else {
+			notifyItemsAboutToBeDestroyed(toDestroy);
+			for (const auto &item : toDestroy) {
+				item->destroy();
+			}
 		}
 	}
 	for (const auto &history : historiesToCheck) {

@@ -7,6 +7,11 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "history/view/history_view_context_menu.h"
 
+#include "helix/helix_ai.h"
+#include "helix/helix_archive.h"
+#include "helix/helix_config.h"
+#include "helix/helix_version.h"
+
 #include "api/api_attached_stickers.h"
 #include "api/api_editing.h"
 #include "api/api_global_privacy.h"
@@ -616,6 +621,39 @@ void AddForwardAction(
 		const ContextMenuRequest &request,
 		not_null<ListWidget*> list) {
 	AddForwardSelectedAction(menu, request, list);
+	if (!request.selectedItems.empty()) {
+		const auto ctrl = request.navigation->parentController();
+		const auto ids = ExtractIdsList(request.selectedItems);
+		if (!ids.empty()) {
+			const auto first = ctrl->session().data().message(ids.front());
+			if (first) {
+				const auto peer = first->history()->peer;
+				menu->addAction(Helix::Tr(
+					u"HelixArchive: Export Selected (ZIP)"_q,
+					u"HelixArchive: Экспорт выделенного (ZIP)"_q), [=] {
+					Helix::ShowArchiveBox(ctrl, peer, ids);
+				}, &st::menuIconExport);
+				menu->addAction(Helix::Tr(
+					u"Copy Transcript with Timestamps"_q,
+					u"Скопировать диалог с таймкодами"_q), [=] {
+					std::vector<not_null<HistoryItem*>> items;
+					for (const auto &fid : ids) {
+						if (const auto it = ctrl->session().data().message(fid)) {
+							items.push_back(it);
+						}
+					}
+					Helix::CopyFormattedTranscript(ctrl, items);
+				}, &st::menuIconCopy);
+				if (Helix::Config::AiSummaryEnabled()) {
+					menu->addAction(Helix::Tr(
+						u"AI Summary of Selected"_q,
+						u"AI-выжимка выделенного"_q), [=] {
+						Helix::ShowAiSummaryBox(ctrl, peer, ids);
+					}, &st::menuIconTranslate);
+				}
+			}
+		}
+	}
 	AddForwardMessageAction(menu, request, list);
 }
 

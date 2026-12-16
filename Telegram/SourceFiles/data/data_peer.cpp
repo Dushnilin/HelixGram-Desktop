@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "data/data_peer.h"
 
+#include "helix/helix_config.h"
+
 #include "api/api_chat_participants.h"
 #include "api/api_sensitive_content.h"
 #include "apiwrap.h"
@@ -1782,15 +1784,23 @@ void PeerData::processTopics(const MTPVector<MTPForumTopic> &topics) {
 	}
 }
 
-bool PeerData::allowsForwarding() const {
+bool PeerData::allowsForwardingRaw() const {
 	if (const auto user = asUser()) {
-		return user->allowsForwarding();
+		return !(user->flags() & UserDataFlag::NoForwardsMyEnabled)
+			&& !(user->flags() & UserDataFlag::NoForwardsPeerEnabled);
 	} else if (const auto channel = asChannel()) {
-		return channel->allowsForwarding();
+		return !(channel->flags() & ChannelDataFlag::NoForwards);
 	} else if (const auto chat = asChat()) {
-		return chat->allowsForwarding();
+		return !(chat->flags() & ChatDataFlag::NoForwards);
 	}
 	return false;
+}
+
+bool PeerData::allowsForwarding() const {
+	if (Helix::Config::AllowSaveRestricted()) {
+		return true;
+	}
+	return allowsForwardingRaw();
 }
 
 Data::RestrictionCheckResult PeerData::amRestricted(

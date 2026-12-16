@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "data/data_media_types.h"
 
+#include "helix/helix_config.h"
+
 #include "api/api_sending.h"
 #include "api/api_transcribes.h"
 #include "apiwrap.h"
@@ -1021,7 +1023,7 @@ crl::time MediaPhoto::ttlSeconds() const {
 }
 
 bool MediaPhoto::allowsForward() const {
-	return !ttlSeconds();
+	return !ttlSeconds() || Helix::Config::AllowSaveTtlMedia();
 }
 
 bool MediaPhoto::updateInlineResultMedia(const MTPMessageMedia &media) {
@@ -1437,7 +1439,7 @@ crl::time MediaFile::ttlSeconds() const {
 }
 
 bool MediaFile::allowsForward() const {
-	return !ttlSeconds();
+	return !ttlSeconds() || Helix::Config::AllowSaveTtlMedia();
 }
 
 bool MediaFile::updateInlineResultMedia(const MTPMessageMedia &media) {

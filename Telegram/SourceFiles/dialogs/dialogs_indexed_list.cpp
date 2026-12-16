@@ -7,6 +7,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "dialogs/dialogs_indexed_list.h"
 
+#include "data/data_peer.h"
+#include "helix/helix_config.h"
+
 #include "data/data_session.h"
 #include "history/history.h"
 #include "main/main_session.h"
@@ -266,6 +269,11 @@ std::vector<not_null<Row*>> IndexedList::filtered(
 	}
 	result.reserve(minimal->size());
 	for (const auto &row : *minimal) {
+		if (const auto peer = row->key().peer()) {
+			if (Helix::Config::IsPeerHidden(peer->id.value)) {
+				continue;
+			}
+		}
 		const auto &nameWords = row->entry()->chatListNameWords();
 		const auto found = [&](const QString &word) {
 			for (const auto &name : nameWords) {

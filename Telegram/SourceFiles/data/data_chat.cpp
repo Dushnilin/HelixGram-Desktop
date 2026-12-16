@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "data/data_chat.h"
 
+#include "helix/helix_config.h"
+
 #include "api/api_invite_links.h"
 #include "apiwrap.h"
 #include "core/application.h"
@@ -65,6 +67,9 @@ ChatAdminRightsInfo ChatData::defaultAdminRights(not_null<UserData*> user) {
 }
 
 bool ChatData::allowsForwarding() const {
+	if (Helix::Config::AllowSaveRestricted()) {
+		return true;
+	}
 	return !(flags() & Flag::NoForwards);
 }
 

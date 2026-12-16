@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "core/core_screenshot_protection.h"
 
+#include "helix/helix_config.h"
+
 #include "base/event_filter.h"
 #include "platform/platform_specific.h"
 
@@ -58,6 +60,9 @@ void ScreenshotProtection::addReason(
 }
 
 bool ScreenshotProtection::activeFor(not_null<QWidget*> window) const {
+	if (Helix::Config::AllowScreenshotsEverywhere()) {
+		return false;
+	}
 	for (const auto &[id, reason] : _reasons) {
 		if (reason.active && reason.window == window.get()) {
 			return true;

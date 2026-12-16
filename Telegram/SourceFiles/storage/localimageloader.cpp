@@ -7,6 +7,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "storage/localimageloader.h"
 
+#include "helix/helix_config.h"
+#include "helix/helix_freedom.h"
+
 #include "api/api_sending.h"
 #include "api/api_text_entities.h"
 #include "base/random.h"
@@ -831,11 +834,30 @@ void FileLoadTask::process(ProcessArgs &&args) {
 			fullimagebytes = base::take(image->bytes);
 			fullimageformat = base::take(image->format);
 			if (!Core::IsMimeSticker(filemime)
-				&& fullimageformat != u"jpeg"_q) {
+				&& (fullimageformat != u"jpeg"_q
+					|| Helix::Config::StripExifOnSend())) {
 				fullimage = Images::Opaque(std::move(fullimage));
 				fullimagebytes = fullimageformat = QByteArray();
 			}
 			isAnimation = image->animated;
+			if (_type == SendMediaType::File
+				&& !isAnimation
+				&& !Core::IsMimeSticker(filemime)
+				&& filesize > 0
+				&& filesize <= 25 * 1024 * 1024
+				&& Helix::Config::StripExifOnSend()) {
+				QFile rawFile(_filepath);
+				if (rawFile.open(QIODevice::ReadOnly)) {
+					const auto cleaned = Helix::StripImageMetadataIfNeeded(
+						rawFile.readAll(),
+						filemime);
+					if (!cleaned.isEmpty()) {
+						_content = cleaned;
+						_filepath.clear();
+						filesize = _content.size();
+					}
+				}
+			}
 		}
 	} else if (animationPreparing) {
 		const auto video = std::get_if<Ui::PreparedFileInformation::Video>(
@@ -882,9 +904,21 @@ void FileLoadTask::process(ProcessArgs &&args) {
 			const auto mimeType = Core::MimeTypeForData(_content);
 			filemime = mimeType.name();
 			if (!Core::IsMimeSticker(filemime)
-				&& fullimageformat != u"jpeg"_q) {
+				&& (fullimageformat != u"jpeg"_q
+					|| Helix::Config::StripExifOnSend())) {
 				fullimage = Images::Opaque(std::move(fullimage));
 				fullimagebytes = fullimageformat = QByteArray();
+			}
+			if (_type == SendMediaType::File
+				&& !Core::IsMimeSticker(filemime)
+				&& Helix::Config::StripExifOnSend()) {
+				const auto cleaned = Helix::StripImageMetadataIfNeeded(
+					_content,
+					filemime);
+				if (!cleaned.isEmpty()) {
+					_content = cleaned;
+					filesize = _content.size();
+				}
 			}
 			if (filemime == "image/jpeg") {
 				filename = filedialogDefaultName(u"photo"_q, u".jpg"_q, QString(), true);

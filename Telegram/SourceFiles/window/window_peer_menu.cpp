@@ -7,6 +7,13 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "window/window_peer_menu.h"
 
+#include "helix/helix_ai.h"
+#include "helix/helix_archive.h"
+#include "helix/helix_config.h"
+#include "helix/helix_notes.h"
+#include "helix/helix_vault.h"
+#include "helix/helix_version.h"
+
 #include "api/api_blocked_peers.h"
 #include "api/api_chat_filters.h"
 #include "api/api_chat_participants.h"
@@ -2012,6 +2019,49 @@ void Filler::fillHistoryActions() {
 	addViewDiscussion();
 	addDirectMessages();
 	addExportChat();
+	if (_peer) {
+		const auto peer = _peer;
+		const auto controller = _controller;
+		_addAction(Helix::Tr(
+			u"HelixArchive: Export ZIP"_q,
+			u"HelixArchive: Экспорт в ZIP"_q), [=] {
+			Helix::ShowArchiveBox(controller, peer);
+		}, &st::menuIconExport);
+		if (Helix::Config::AiSummaryEnabled()) {
+			_addAction(Helix::Tr(
+				u"AI Chat Summary"_q,
+				u"AI-выжимка чата"_q), [=] {
+				Helix::ShowAiSummaryBox(controller, peer);
+			}, &st::menuIconTranslate);
+		}
+		if (Helix::Config::EnableContactNotes()) {
+			_addAction(Helix::Tr(
+				u"Local Note"_q,
+				u"Локальная заметка"_q), [=] {
+				Helix::ShowContactNoteBox(controller, peer);
+			}, &st::menuIconEdit);
+		}
+		if (peer->isUser() && Helix::Config::EnableProfileHistory()) {
+			_addAction(Helix::Tr(
+				u"Profile History"_q,
+				u"История профиля"_q), [=] {
+				Helix::ShowProfileHistoryBox(controller, peer);
+			}, &st::menuIconProfile);
+		}
+		const auto isHidden = Helix::Config::HiddenPeerIds().contains(peer->id.value);
+		_addAction(isHidden
+			? Helix::Tr(u"Remove from Vault"_q, u"Убрать из Сейфа"_q)
+			: Helix::Tr(u"Hide in Vault"_q, u"Скрыть в Сейф"_q), [=] {
+			Helix::Config::Instance().setPeerHidden(peer->id.value, !isHidden);
+			if (!isHidden && Helix::Config::HiddenVaultPin().isEmpty()) {
+				Helix::ShowVaultPinBox(controller);
+			} else {
+				controller->showToast(isHidden
+					? Helix::Tr(u"Removed from Hidden Vault"_q, u"Чат убран из Сейфа"_q)
+					: Helix::Tr(u"Hidden in Vault"_q, u"Чат скрыт в Сейф"_q));
+			}
+		}, &st::menuIconLock);
+	}
 	addTranslate();
 	addReport();
 	addClearHistory();
@@ -2041,6 +2091,29 @@ void Filler::fillProfileActions() {
 	addViewDiscussion();
 	addDirectMessages();
 	addExportChat();
+	if (_peer) {
+		const auto peer = _peer;
+		const auto controller = _controller;
+		_addAction(Helix::Tr(
+			u"HelixArchive: Export ZIP"_q,
+			u"HelixArchive: Экспорт в ZIP"_q), [=] {
+			Helix::ShowArchiveBox(controller, peer);
+		}, &st::menuIconExport);
+		if (Helix::Config::EnableContactNotes()) {
+			_addAction(Helix::Tr(
+				u"Local Note"_q,
+				u"Локальная заметка"_q), [=] {
+				Helix::ShowContactNoteBox(controller, peer);
+			}, &st::menuIconEdit);
+		}
+		if (peer->isUser() && Helix::Config::EnableProfileHistory()) {
+			_addAction(Helix::Tr(
+				u"Profile History"_q,
+				u"История профиля"_q), [=] {
+				Helix::ShowProfileHistoryBox(controller, peer);
+			}, &st::menuIconProfile);
+		}
+	}
 	addToggleNoForwards();
 	addToggleFolder();
 	addBlockUser();

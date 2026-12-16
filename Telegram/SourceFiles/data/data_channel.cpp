@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "data/data_channel.h"
 
+#include "helix/helix_config.h"
+
 #include "api/api_chat_invite.h"
 #include "api/api_credits.h"
 #include "api/api_global_privacy.h"
@@ -781,6 +783,9 @@ bool ChannelData::canAddAdmins() const {
 }
 
 bool ChannelData::allowsForwarding() const {
+	if (Helix::Config::AllowSaveRestricted()) {
+		return true;
+	}
 	return !(flags() & Flag::NoForwards);
 }
 

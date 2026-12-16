@@ -7,6 +7,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "history/view/history_view_bottom_info.h"
 
+#include "helix/helix_history_store.h"
+#include "helix/helix_version.h"
+
 #include "base/unixtime.h"
 #include "chat_helpers/emoji_interactions.h"
 #include "core/click_handler_types.h"
@@ -728,6 +731,12 @@ BottomInfo::Data BottomInfoDataFromMessage(not_null<Message*> message) {
 			result.flags |= Flag::EditedPrimary;
 			result.editedDate = base::unixtime::parse(editedDate);
 		}
+	}
+	if (Helix::HistoryStore::Instance().isMarkedDeleted(item->fullId())) {
+		const auto tag = Helix::Tr(u"deleted"_q, u"удалено"_q);
+		result.author = result.author.isEmpty()
+			? tag
+			: (result.author + u", "_q + tag);
 	}
 	if (IsAnchoredEphemeral(item)) {
 		result.flags |= Flag::Updated;
