@@ -4030,7 +4030,7 @@ QString Widget::validateSearchQuery() {
 void Widget::applySearchUpdate() {
 	auto copy = _searchState;
 	copy.query = validateSearchQuery();
-	if (Helix::TryHandleSearchVaultPin(_controller, copy.query)) {
+	if (Helix::TryHandleSearchVaultPin(controller(), copy.query)) {
 		_search->setText(QString());
 		return;
 	}
