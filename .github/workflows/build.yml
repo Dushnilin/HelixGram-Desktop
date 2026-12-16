@@ -133,22 +133,23 @@ jobs:
           %TBUILD%\%REPO_NAME%\Telegram\build\prepare\win.bat skip-debug silent
 
       - name: Prune Libraries for cache
+        if: always() && steps.cache-libs.outputs.cache-hit != 'true'
         shell: bash
         run: find $LibrariesPath '(' '(' ! '(' -name '*.lib' -o -name '*.a' -o -name '*.exe' -o -name '*.h' -o -name '*.hpp' -o -name '*.inc' -o -name '*.cmake' -o -name '*.pc' -o -path '*/include/*' -o -path '*/objects-*' -o -path '*/cache_keys/*' -o -path '*/patches/*' -o -path '*/nv-codec-headers/*' -o -path '*/src/wallet_engine/*' -o '(' '(' -path '*/tlottie/*' -o -path '*/wallet-engine/*' -o -path '*/tinyasr/*' -o -path '*/tinylid/*' -o -path '*/tmath/*' -o -path '*/tmarkdown/*' ')' ! -path '*/target/*' ')' ')' -type f ')' -o '(' -empty ! -path '*/tlottie/*' ! -path '*/wallet-engine/*' ! -path '*/tinyasr/*' ! -path '*/tinylid/*' ! -path '*/tmath/*' ! -path '*/tmarkdown/*' ')' ')' -delete
 
       - name: Save ThirdParty cache
-        if: steps.cache-third-party.outputs.cache-hit != 'true'
+        if: always() && steps.cache-third-party.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: ${{ env.TBUILD }}\ThirdParty
-          key: ${{ steps.cache-third-party.outputs.cache-primary-key }}
+          key: ${{ success() && steps.cache-third-party.outputs.cache-primary-key || format('{0}-partial-{1}', steps.cache-third-party.outputs.cache-primary-key, github.run_id) }}
 
       - name: Save Libraries cache
-        if: steps.cache-libs.outputs.cache-hit != 'true'
+        if: always() && steps.cache-libs.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: ${{ env.LibrariesPath }}
-          key: ${{ steps.cache-libs.outputs.cache-primary-key }}
+          key: ${{ success() && steps.cache-libs.outputs.cache-primary-key || format('{0}-partial-{1}', steps.cache-libs.outputs.cache-primary-key, github.run_id) }}
 
       - name: Generate stub DesktopPrivate
         if: env.ONLY_CACHE != 'true'

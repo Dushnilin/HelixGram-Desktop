@@ -1804,8 +1804,10 @@ win:
         -D LCMS2_INCLUDE_DIR="%LCMS2_DIR%\\include" ^
         -D LCMS2_LIBRARIES="%LCMS2_DIR%\\out\\Release\\src\\liblcms2.a"
 
+win_debug:
     cmake --build . --config Debug
     cmake --install . --config Debug
+win_release:
     cmake --build .
     cmake --install .
 """)
