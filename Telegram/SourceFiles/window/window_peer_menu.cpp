@@ -1974,6 +1974,25 @@ void Filler::fillContextMenuActions() {
 	addToggleUnreadMark();
 	addToggleTopicClosed();
 	addToggleFolder();
+	if (_topic) {
+		const auto peer = _topic->peer();
+		const auto rootId = _topic->rootId();
+		const auto topicTitle = _topic->title();
+		const auto controller = _controller;
+		_addAction(Helix::Tr(
+			u"HelixArchive: Export Topic ZIP"_q,
+			u"HelixArchive: Экспорт ветки в ZIP"_q), [=] {
+			Helix::ShowArchiveBox(controller, peer, {}, rootId, topicTitle);
+		}, &st::menuIconExport);
+	} else if (_peer) {
+		const auto peer = _peer;
+		const auto controller = _controller;
+		_addAction(Helix::Tr(
+			u"HelixArchive: Export ZIP"_q,
+			u"HelixArchive: Экспорт в ZIP"_q), [=] {
+			Helix::ShowArchiveBox(controller, peer);
+		}, &st::menuIconExport);
+	}
 	if (const auto user = _peer->asUser()) {
 		if (!user->isContact()) {
 			addBlockUser();
@@ -2091,7 +2110,17 @@ void Filler::fillProfileActions() {
 	addViewDiscussion();
 	addDirectMessages();
 	addExportChat();
-	if (_peer) {
+	if (_topic) {
+		const auto peer = _topic->peer();
+		const auto rootId = _topic->rootId();
+		const auto topicTitle = _topic->title();
+		const auto controller = _controller;
+		_addAction(Helix::Tr(
+			u"HelixArchive: Export Topic ZIP"_q,
+			u"HelixArchive: Экспорт ветки в ZIP"_q), [=] {
+			Helix::ShowArchiveBox(controller, peer, {}, rootId, topicTitle);
+		}, &st::menuIconExport);
+	} else if (_peer) {
 		const auto peer = _peer;
 		const auto controller = _controller;
 		_addAction(Helix::Tr(
@@ -2099,6 +2128,10 @@ void Filler::fillProfileActions() {
 			u"HelixArchive: Экспорт в ZIP"_q), [=] {
 			Helix::ShowArchiveBox(controller, peer);
 		}, &st::menuIconExport);
+	}
+	if (_peer) {
+		const auto peer = _peer;
+		const auto controller = _controller;
 		if (Helix::Config::EnableContactNotes()) {
 			_addAction(Helix::Tr(
 				u"Local Note"_q,
@@ -2128,6 +2161,15 @@ void Filler::fillRepliesActions() {
 	if (_topic) {
 		addInfo();
 		addManageTopic();
+		const auto peer = _topic->peer();
+		const auto rootId = _topic->rootId();
+		const auto topicTitle = _topic->title();
+		const auto controller = _controller;
+		_addAction(Helix::Tr(
+			u"HelixArchive: Export Topic ZIP"_q,
+			u"HelixArchive: Экспорт ветки в ZIP"_q), [=] {
+			Helix::ShowArchiveBox(controller, peer, {}, rootId, topicTitle);
+		}, &st::menuIconExport);
 	}
 	addBoostChat();
 	addCreatePoll();

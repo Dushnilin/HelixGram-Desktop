@@ -83,6 +83,35 @@ QString SanitizeName(const QString &name) {
 	return out.left(48);
 }
 
+QString SanitizeArchiveFileName(const QString &raw, const QString &fallback) {
+	const auto trimmed = raw.trimmed();
+	QString out;
+	out.reserve(trimmed.size());
+	for (const auto ch : trimmed) {
+		if (ch.unicode() < 32
+			|| ch == '/' || ch == '\\' || ch == ':' || ch == '*'
+			|| ch == '?' || ch == '"' || ch == '<' || ch == '>' || ch == '|') {
+			out.append('_');
+		} else {
+			out.append(ch);
+		}
+	}
+	while (out.endsWith('.') || out.endsWith(' ')) {
+		out.chop(1);
+	}
+	if (out.endsWith(u".zip"_q, Qt::CaseInsensitive)) {
+		out.chop(4);
+		while (out.endsWith('.') || out.endsWith(' ')) {
+			out.chop(1);
+		}
+	}
+	out = out.trimmed().left(120);
+	if (out.isEmpty()) {
+		out = fallback;
+	}
+	return out + u".zip"_q;
+}
+
 QByteArray RenderJson(const QString &chatTitle, quint64 peerId, const std::vector<ExportRecord> &records) {
 	QJsonObject root;
 	root.insert(u"app"_q, u"HelixGram Desktop"_q);
@@ -265,9 +294,26 @@ void CopyFormattedTranscript(
 void ShowArchiveBox(
 		not_null<Window::SessionController*> controller,
 		not_null<PeerData*> peer,
-		std::vector<FullMsgId> selectedIds) {
+		std::vector<FullMsgId> selectedIds,
+		MsgId topicRootId,
+		QString topicTitle) {
 	const auto weakCtrl = base::make_weak(controller);
 	const auto isSelection = !selectedIds.empty();
+	const auto isTopic = (!isSelection && topicRootId != 0);
+	const auto cleanTopicTitle = topicTitle.trimmed();
+	const auto exportTitle = (isTopic && !cleanTopicTitle.isEmpty())
+		? (peer->name() + u" — "_q + cleanTopicTitle)
+		: peer->name();
+	const auto defaultBaseName = isTopic
+		? QString(u"HelixArchive_%1_%2_%3"_q)
+			.arg(SanitizeName(peer->name()))
+			.arg(SanitizeName(cleanTopicTitle.isEmpty()
+				? QString(u"topic_%1"_q).arg(topicRootId.bare)
+				: cleanTopicTitle))
+			.arg(QDateTime::currentDateTime().toString(u"yyyyMMdd_HHmm"_q))
+		: QString(u"HelixArchive_%1_%2"_q)
+			.arg(SanitizeName(peer->name()))
+			.arg(QDateTime::currentDateTime().toString(u"yyyyMMdd_HHmm"_q));
 
 	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
 		box->setWidth(st::boxWideWidth);
@@ -278,6 +324,13 @@ void ShowArchiveBox(
 		const auto subtitle = isSelection
 			? Tr(u"Exporting %1 selected messages from %2"_q, u"Экспорт %1 выделенных сообщений из %2"_q)
 				.arg(selectedIds.size()).arg(peer->name())
+			: isTopic
+			? Tr(u"Export topic \"%1\" (%2) — works even with forwarding disabled"_q,
+				u"Экспорт ветки «%1» (%2) — работает даже при запрете сохранения"_q)
+				.arg(cleanTopicTitle.isEmpty()
+					? QString(u"#%1"_q).arg(topicRootId.bare)
+					: cleanTopicTitle,
+					peer->name())
 			: Tr(u"Export chat \"%1\" (works even with forwarding disabled)"_q,
 				u"Экспорт чата «%1» (работает даже при запрете сохранения)"_q)
 				.arg(peer->name());
@@ -312,6 +365,14 @@ void ShowArchiveBox(
 				controller->showToast(text);
 			});
 		}
+
+		const auto archiveNameField = box->addRow(object_ptr<Ui::InputField>(
+			box,
+			st::defaultInputField,
+			rpl::single(Tr(
+				u"Archive file name (.zip)"_q,
+				u"Имя файла архива (.zip)"_q)),
+			defaultBaseName));
 
 		const auto passwordField = box->addRow(object_ptr<Ui::InputField>(
 			box,
@@ -361,7 +422,7 @@ void ShowArchiveBox(
 			if (state->wantDeleted) {
 				const auto events = HistoryStore::Instance().forPeer(peer->id.value);
 				for (const auto &ev : events) {
-					if (isSelection) {
+					if (isSelection || isTopic) {
 						if (!state->collected.contains(ev.msgId)) {
 							continue;
 						}
@@ -402,13 +463,13 @@ void ShowArchiveBox(
 			ZipWriter zip(state->outPath, state->password);
 			bool ok = zip.open();
 			if (ok && state->wantHtml) {
-				ok = zip.addEntry(u"index.html"_q, RenderHtml(peer->name(), ordered));
+				ok = zip.addEntry(u"index.html"_q, RenderHtml(exportTitle, ordered));
 			}
 			if (ok && state->wantJson) {
-				ok = zip.addEntry(u"messages.json"_q, RenderJson(peer->name(), peer->id.value, ordered));
+				ok = zip.addEntry(u"messages.json"_q, RenderJson(exportTitle, peer->id.value, ordered));
 			}
 			if (ok && state->wantMd) {
-				ok = zip.addEntry(u"messages.md"_q, RenderMarkdown(peer->name(), ordered));
+				ok = zip.addEntry(u"messages.md"_q, RenderMarkdown(exportTitle, ordered));
 			}
 			if (ok && state->wantMedia) {
 				for (const auto &r : ordered) {
@@ -445,16 +506,7 @@ void ShowArchiveBox(
 				u"Fetching history: %1 messages..."_q,
 				u"Загрузка истории: %1 сообщений..."_q).arg(state->collected.size()));
 
-			state->reqId = strong->session().api().request(MTPmessages_GetHistory(
-				peer->input(),
-				MTP_int(offsetId),
-				MTP_int(0),
-				MTP_int(0),
-				MTP_int(100),
-				MTP_int(0),
-				MTP_int(0),
-				MTP_long(0)
-			)).done([=](const MTPmessages_Messages &result) {
+			auto onDone = [=](const MTPmessages_Messages &result) {
 				state->reqId = 0;
 				const auto s = weakCtrl.get();
 				if (!s || state->cancelled) {
@@ -494,7 +546,7 @@ void ShowArchiveBox(
 
 				const auto reachedLimit = (state->maxMessages > 0
 					&& state->collected.size() >= state->maxMessages);
-				if (batchCount < 100 || minId == offsetId || minId <= 1 || reachedLimit) {
+				if (batchCount == 0 || minId == offsetId || minId <= 1 || reachedLimit) {
 					finalizeZip();
 					return;
 				}
@@ -503,7 +555,9 @@ void ShowArchiveBox(
 					(*fetchNext)(minId);
 				});
 				state->delayTimer->callOnce(350);
-			}).fail([=](const MTP::Error &error) {
+			};
+
+			auto onFail = [=](const MTP::Error &error) {
 				state->reqId = 0;
 				if (state->cancelled) {
 					return;
@@ -513,7 +567,32 @@ void ShowArchiveBox(
 					u"Остановлено (%1). Сохраняю %2 загруженных сообщений..."_q)
 					.arg(error.type()).arg(state->collected.size()));
 				finalizeZip();
-			}).send();
+			};
+
+			if (isTopic) {
+				state->reqId = strong->session().api().request(MTPmessages_GetReplies(
+					peer->input(),
+					MTP_int(topicRootId),
+					MTP_int(offsetId),
+					MTP_int(0),
+					MTP_int(0),
+					MTP_int(100),
+					MTP_int(0),
+					MTP_int(0),
+					MTP_long(0)
+				)).done(std::move(onDone)).fail(std::move(onFail)).send();
+			} else {
+				state->reqId = strong->session().api().request(MTPmessages_GetHistory(
+					peer->input(),
+					MTP_int(offsetId),
+					MTP_int(0),
+					MTP_int(0),
+					MTP_int(100),
+					MTP_int(0),
+					MTP_int(0),
+					MTP_long(0)
+				)).done(std::move(onDone)).fail(std::move(onFail)).send();
+			}
 		};
 
 		box->addButton(rpl::single(Tr(u"Export ZIP"_q, u"Экспортировать ZIP"_q)), [=] {
@@ -521,13 +600,13 @@ void ShowArchiveBox(
 				return;
 			}
 			const auto dlDir = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
-			const auto defaultName = QString(u"HelixArchive_%1_%2.zip"_q)
-				.arg(SanitizeName(peer->name()))
-				.arg(QDateTime::currentDateTime().toString(u"yyyyMMdd_HHmm"_q));
+			const auto desiredName = SanitizeArchiveFileName(
+				archiveNameField->getLastText(),
+				defaultBaseName);
 			const auto savePath = QFileDialog::getSaveFileName(
 				box,
 				Tr(u"Save HelixArchive ZIP"_q, u"Сохранить архив HelixArchive"_q),
-				QDir(dlDir.isEmpty() ? Config::DataDir() : dlDir).filePath(defaultName),
+				QDir(dlDir.isEmpty() ? Config::DataDir() : dlDir).filePath(desiredName),
 				u"ZIP Archive (*.zip)"_q);
 			if (savePath.isEmpty()) {
 				return;

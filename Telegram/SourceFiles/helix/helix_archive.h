@@ -2,6 +2,7 @@
 #pragma once
 
 #include "data/data_msg_id.h"
+#include <QtCore/QString>
 #include <vector>
 
 class PeerData;
@@ -13,13 +14,16 @@ class SessionController;
 
 namespace Helix {
 
-// Exports either the full chat history (when selectedIds is empty) or only selected messages
-// into a .zip archive (including noforwards/restricted chats, local deleted/edited history,
-// cached media, HTML/JSON/Markdown renderers, and optional WinZip AES-256 encryption).
+// Exports either the full chat history (when selectedIds is empty), a single forum topic
+// (when topicRootId != 0), or only selected messages into a .zip archive (including
+// noforwards/restricted chats, local deleted/edited history, cached media,
+// HTML/JSON/Markdown renderers, custom archive name, and optional WinZip AES-256 encryption).
 void ShowArchiveBox(
 	not_null<Window::SessionController*> controller,
 	not_null<PeerData*> peer,
-	std::vector<FullMsgId> selectedIds = {});
+	std::vector<FullMsgId> selectedIds = {},
+	MsgId topicRootId = 0,
+	QString topicTitle = {});
 
 // Copies selected messages as a formatted timestamped transcript to clipboard.
 void CopyFormattedTranscript(
