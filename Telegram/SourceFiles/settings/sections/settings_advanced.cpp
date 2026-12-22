@@ -26,6 +26,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_auto_download.h"
 #include "data/data_session.h"
 #include "export/export_manager.h"
+#include "helix/helix_config.h"
+#include "helix/helix_updater.h"
+#include "helix/helix_version.h"
 #include "info/downloads/info_downloads_widget.h"
 #include "info/info_memento.h"
 #include "lang/lang_keys.h"
@@ -1147,6 +1150,178 @@ void SubscribeToUpdateChecker(
 
 void BuildUpdateSection(SectionBuilder &builder, bool atTop) {
 	if (!HasUpdate()) {
+		const auto container = builder.container();
+		const auto controller = builder.controller();
+		if (!atTop) {
+			builder.addDivider();
+		}
+		builder.addSkip();
+		builder.addSubsectionTitle({
+			.id = u"advanced/version"_q,
+			.title = tr::lng_settings_version_info(),
+			.keywords = { u"version"_q, u"update"_q, u"check"_q },
+		});
+
+		const auto versionText = tr::lng_settings_current_version(
+			tr::now,
+			lt_version,
+			QString::fromLatin1(Helix::kVersionStr));
+		const auto texts = container
+			? Ui::CreateChild<rpl::event_stream<QString>>(container)
+			: nullptr;
+		const auto curChannel = Helix::Config::GetUpdateChannel();
+		const auto autoEnabled = (curChannel != Helix::UpdateChannel::Off);
+
+		const auto toggle = builder.addButton({
+			.id = u"advanced/auto_update"_q,
+			.title = tr::lng_settings_update_automatically(),
+			.st = &st::settingsUpdateToggle,
+			.toggled = rpl::single(autoEnabled),
+			.keywords = { u"update"_q, u"automatic"_q, u"version"_q },
+		});
+
+		if (toggle && texts) {
+			const auto label = Ui::CreateChild<Ui::FlatLabel>(
+				toggle,
+				texts->events(),
+				st::settingsUpdateState);
+			rpl::combine(
+				toggle->widthValue(),
+				label->widthValue()
+			) | rpl::on_next([=] {
+				label->moveToLeft(
+					st::settingsUpdateStatePosition.x(),
+					st::settingsUpdateStatePosition.y());
+			}, label->lifetime());
+			label->setAttribute(Qt::WA_TransparentForMouseEvents);
+		}
+
+		auto install = builder.addButton({
+			.id = u"advanced/install_beta"_q,
+			.title = tr::lng_settings_install_beta(),
+			.st = &st::settingsButtonNoIcon,
+			.toggled = rpl::single(curChannel == Helix::UpdateChannel::Beta),
+			.keywords = { u"beta"_q, u"update"_q, u"version"_q },
+		});
+
+		auto check = builder.addButton({
+			.id = u"advanced/check_update"_q,
+			.title = tr::lng_settings_check_now(),
+			.st = &st::settingsButtonNoIcon,
+			.onClick = [controller] {
+				Helix::GitHubUpdater::Instance().checkForUpdates(controller, true);
+			},
+			.keywords = { u"check"_q, u"update"_q, u"version"_q },
+		});
+
+		if (check && container && texts) {
+			const auto update = Ui::CreateChild<Ui::SettingsButton>(
+				check,
+				rpl::single(Helix::Tr(u"Update HelixGram"_q, u"Обновить HelixGram"_q)),
+				st::settingsUpdate);
+			update->hide();
+			check->widthValue() | rpl::on_next([=](int width) {
+				update->resizeToWidth(width);
+				update->moveToLeft(0, 0);
+			}, update->lifetime());
+
+			const auto refreshStatus = [=] {
+				const auto &upd = Helix::GitHubUpdater::Instance();
+				switch (upd.state()) {
+				case Helix::UpdateState::Checking:
+					texts->fire(tr::lng_settings_update_checking(tr::now));
+					update->hide();
+					break;
+				case Helix::UpdateState::Downloading:
+					texts->fire(Helix::Tr(
+						u"Downloading update %1%..."_q,
+						u"Загрузка обновления %1%..."_q).arg(upd.downloadPercent()));
+					update->hide();
+					break;
+				case Helix::UpdateState::Verifying:
+					texts->fire(Helix::Tr(
+						u"Verifying SHA-256..."_q,
+						u"Проверка SHA-256..."_q));
+					update->hide();
+					break;
+				case Helix::UpdateState::Ready:
+					texts->fire(tr::lng_settings_update_ready(tr::now));
+					update->show();
+					break;
+				case Helix::UpdateState::Available:
+					texts->fire(Helix::Tr(
+						u"New version available"_q,
+						u"Доступна новая версия"_q));
+					update->hide();
+					break;
+				case Helix::UpdateState::Failed:
+					texts->fire(tr::lng_settings_update_fail(tr::now));
+					update->hide();
+					break;
+				default:
+					texts->fire_copy(versionText);
+					update->hide();
+					break;
+				}
+			};
+
+			if (toggle) {
+				toggle->toggledValue() | rpl::on_next([=](bool toggled) {
+					const auto prev = Helix::Config::GetUpdateChannel();
+					const auto next = toggled
+						? (prev == Helix::UpdateChannel::Beta
+							? Helix::UpdateChannel::Beta
+							: Helix::UpdateChannel::Release)
+						: Helix::UpdateChannel::Off;
+					if (next != prev) {
+						Helix::Config::Instance().update([next](Helix::ConfigData &d) {
+							d.updateChannel = static_cast<int>(next);
+						});
+						if (toggled) {
+							Helix::GitHubUpdater::Instance().checkForUpdates(controller, false);
+						} else {
+							Helix::GitHubUpdater::Instance().cancelDownload();
+						}
+					}
+				}, toggle->lifetime());
+			}
+			if (install) {
+				install->toggledValue() | rpl::on_next([=](bool beta) {
+					const auto next = beta
+						? Helix::UpdateChannel::Beta
+						: (toggle && !toggle->toggled()
+							? Helix::UpdateChannel::Off
+							: Helix::UpdateChannel::Release);
+					if (next != Helix::Config::GetUpdateChannel()) {
+						Helix::Config::Instance().update([next](Helix::ConfigData &d) {
+							d.updateChannel = static_cast<int>(next);
+						});
+						if (next != Helix::UpdateChannel::Off) {
+							Helix::GitHubUpdater::Instance().checkForUpdates(controller, false);
+						}
+					}
+				}, install->lifetime());
+			}
+
+			update->setClickedCallback([controller] {
+				auto &upd = Helix::GitHubUpdater::Instance();
+				QString err;
+				if (!upd.applyUpdateAndRestart(&err)) {
+					if (const auto info = upd.latestRelease()) {
+						Helix::ShowUpdateDialog(controller, *info);
+					} else if (!err.isEmpty()) {
+						controller->showToast(err);
+					}
+				}
+			});
+
+			Helix::GitHubUpdater::Instance().stateChanged(
+			) | rpl::on_next([=] {
+				refreshStatus();
+			}, check->lifetime());
+			refreshStatus();
+		}
+		builder.addSkip();
 		return;
 	}
 	const auto container = builder.container();

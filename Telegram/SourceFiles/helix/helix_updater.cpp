@@ -1,6 +1,7 @@
-// HelixGram Desktop — built-in GitHub Releases Auto-Updater implementation.
+// HelixGram Desktop — native GitHub Releases Auto-Updater implementation.
 #include "helix/helix_updater.h"
 
+#include "core/application.h"
 #include "core/file_utilities.h"
 #include "helix/helix_config.h"
 #include "helix/helix_version.h"
@@ -13,26 +14,35 @@
 #include "styles/style_layers.h"
 #include "styles/style_settings.h"
 
+#include <QtCore/QCoreApplication>
 #include <QtCore/QCryptographicHash>
 #include <QtCore/QDateTime>
 #include <QtCore/QDir>
 #include <QtCore/QFile>
+#include <QtCore/QFileInfo>
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
+#include <QtCore/QProcess>
 #include <QtCore/QRegularExpression>
-#include <QtCore/QStandardPaths>
 #include <QtCore/QUrl>
 #include <QtGui/QDesktopServices>
 #include <QtNetwork/QNetworkAccessManager>
 #include <QtNetwork/QNetworkReply>
 #include <QtNetwork/QNetworkRequest>
+#include <rpl/variable.h>
+
+#include <algorithm>
+
+#if defined(Q_OS_WIN)
+#include <windows.h>
+#include <shellapi.h>
+#endif // Q_OS_WIN
 
 namespace Helix {
 namespace {
 
 constexpr auto kAutoCheckIntervalMs = qint64(6) * 60 * 60 * 1000;
-constexpr auto kRemindLaterMs = qint64(24) * 60 * 60 * 1000;
 
 QString PlatformAssetSuffix() {
 #if defined(Q_OS_WIN)
@@ -42,6 +52,12 @@ QString PlatformAssetSuffix() {
 #else
 	return u"linux-x64.tar.xz"_q;
 #endif
+}
+
+QString UpdatesDirPath() {
+	const auto dir = QDir(Config::DataDir()).filePath(u"updates"_q);
+	[[maybe_unused]] const auto made = QDir().mkpath(dir);
+	return dir;
 }
 
 QString FormatBytes(qint64 bytes) {
@@ -115,10 +131,37 @@ std::optional<GitHubReleaseInfo> ParseReleaseObject(const QJsonObject &obj) {
 	return info;
 }
 
+std::optional<GitHubReleaseInfo> ParseReleasePayload(
+		const QByteArray &payload,
+		bool includeBeta) {
+	if (payload.isEmpty()) {
+		return std::nullopt;
+	}
+	const auto doc = QJsonDocument::fromJson(payload);
+	if (doc.isObject()) {
+		auto parsed = ParseReleaseObject(doc.object());
+		if (parsed && (includeBeta || !parsed->prerelease)) {
+			return parsed;
+		}
+	} else if (doc.isArray()) {
+		for (const auto &v : doc.array()) {
+			if (auto parsed = ParseReleaseObject(v.toObject())) {
+				if (includeBeta || !parsed->prerelease) {
+					return parsed;
+				}
+			}
+		}
+	}
+	return std::nullopt;
+}
+
 QNetworkRequest MakeGitHubRequest(const QString &url, const QString &etag, bool isApi) {
 	QNetworkRequest req((QUrl(url)));
-	req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-	req.setHeader(QNetworkRequest::UserAgentHeader,
+	req.setAttribute(
+		QNetworkRequest::RedirectPolicyAttribute,
+		QNetworkRequest::NoLessSafeRedirectPolicy);
+	req.setHeader(
+		QNetworkRequest::UserAgentHeader,
 		QString(u"HelixGram-Desktop/%1"_q).arg(QString::fromLatin1(kVersionStr)));
 	if (isApi) {
 		req.setRawHeader("Accept", "application/vnd.github+json");
@@ -146,6 +189,38 @@ QString ParseSha256FromSums(const QByteArray &content, const QString &fileName) 
 	}
 	return QString();
 }
+
+QString ComputeFileSha256(const QString &filePath) {
+	QFile f(filePath);
+	if (!f.open(QIODevice::ReadOnly)) {
+		return QString();
+	}
+	QCryptographicHash hasher(QCryptographicHash::Sha256);
+	if (!hasher.addData(&f)) {
+		return QString();
+	}
+	return QString::fromLatin1(hasher.result().toHex()).toLower();
+}
+
+#if defined(Q_OS_WIN)
+bool CanWriteDirectory(const QString &dirPath) {
+	const auto probe = QDir(dirPath).filePath(
+		QString(u".helix_upd_probe_%1"_q).arg(QCoreApplication::applicationPid()));
+	QFile f(probe);
+	if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+		return false;
+	}
+	f.close();
+	QFile::remove(probe);
+	return true;
+}
+
+QString QuoteWinArg(const QString &arg) {
+	auto out = arg;
+	out.replace('"', u"\\\""_q);
+	return u"\""_q + out + u"\""_q;
+}
+#endif // Q_OS_WIN
 
 } // namespace
 
@@ -179,27 +254,126 @@ bool GitHubUpdater::IsVersionNewer(
 	return false;
 }
 
+void GitHubUpdater::setState(UpdateState state) {
+	_state = state;
+	_stateChanged.fire({});
+}
+
+void GitHubUpdater::cleanupDownloadResources() {
+	if (_dlReply) {
+		_dlReply->disconnect();
+		_dlReply->abort();
+		_dlReply->deleteLater();
+		_dlReply = nullptr;
+	}
+	if (_dlFile) {
+		_dlFile->close();
+		delete _dlFile;
+		_dlFile = nullptr;
+	}
+	if (_dlHasher) {
+		delete _dlHasher;
+		_dlHasher = nullptr;
+	}
+	if (_dlNam) {
+		_dlNam->deleteLater();
+		_dlNam = nullptr;
+	}
+}
+
+void GitHubUpdater::cleanupOldArchives(const QString &dir, const QString &keepFileName) {
+	const QDir d(dir);
+	const auto entries = d.entryInfoList(QDir::Files | QDir::NoDotAndDotDot);
+	for (const auto &fi : entries) {
+		if (fi.fileName() != keepFileName) {
+			QFile::remove(fi.absoluteFilePath());
+		}
+	}
+}
+
+bool GitHubUpdater::tryUseCachedArchive(
+		const GitHubReleaseInfo &info,
+		const QString &expectedSha) {
+	const auto targetPath = QDir(UpdatesDirPath()).filePath(info.assetName);
+	const QFileInfo fi(targetPath);
+	if (!fi.exists() || !fi.isFile() || fi.size() <= 0) {
+		return false;
+	}
+	if (info.assetSize > 0 && fi.size() != info.assetSize) {
+		return false;
+	}
+	if (!expectedSha.isEmpty()) {
+		const auto actualSha = ComputeFileSha256(targetPath);
+		if (actualSha != expectedSha.toLower()) {
+			QFile::remove(targetPath);
+			return false;
+		}
+	}
+	_readyArchivePath = targetPath;
+	_readyTag = info.tagName;
+	_downloadedBytes = fi.size();
+	_totalBytes = fi.size();
+	_downloadPercent = 100;
+	_lastError.clear();
+	setState(UpdateState::Ready);
+	return true;
+}
+
+void GitHubUpdater::restoreCachedRelease(bool includeBeta, bool allowAutoDownload) {
+	const auto snap = Config::Instance().snapshot();
+	const auto cachedJson = includeBeta ? snap.cachedJsonBeta : snap.cachedJsonRelease;
+	const auto parsed = ParseReleasePayload(cachedJson.toUtf8(), includeBeta);
+	if (!parsed || !IsVersionNewer(parsed->tagName, QString::fromLatin1(kVersionStr))) {
+		return;
+	}
+	_latest = *parsed;
+	if (_state == UpdateState::Downloading || _state == UpdateState::Verifying) {
+		return;
+	}
+	if (tryUseCachedArchive(*parsed, parsed->expectedSha256)) {
+		return;
+	}
+	setState(UpdateState::Available);
+	if (allowAutoDownload) {
+		startBackgroundDownload(nullptr);
+	}
+}
+
 void GitHubUpdater::checkForUpdates(
 		Window::SessionController *controller,
 		bool force) {
-	if (!controller) {
-		return;
-	}
 	const auto snap = Config::Instance().snapshot();
 	const auto channel = static_cast<UpdateChannel>(snap.updateChannel);
+	const auto includeBeta = (channel == UpdateChannel::Beta);
+
 	if (!force && channel == UpdateChannel::Off) {
 		return;
 	}
+	if (_state == UpdateState::Checking) {
+		return;
+	}
+	if (_state == UpdateState::Downloading || _state == UpdateState::Verifying) {
+		if (force && controller && _latest) {
+			ShowUpdateDialog(controller, *_latest);
+		}
+		return;
+	}
+	if (_state == UpdateState::Ready && _latest && QFileInfo::exists(_readyArchivePath)) {
+		if (force && controller) {
+			ShowUpdateDialog(controller, *_latest);
+		}
+		return;
+	}
+
 	const auto nowMs = QDateTime::currentMSecsSinceEpoch();
 	if (!force && std::abs(nowMs - snap.lastUpdateCheckMs) < kAutoCheckIntervalMs) {
+		restoreCachedRelease(includeBeta, channel != UpdateChannel::Off);
 		return;
 	}
-	if (_checking) {
-		return;
-	}
-	_checking = true;
 
-	const auto includeBeta = (channel == UpdateChannel::Beta);
+	_lastError.clear();
+	setState(UpdateState::Checking);
+
 	const auto apiUrl = includeBeta
 		? QString(u"https://api.github.com/repos/%1/%2/releases?per_page=10"_q)
 			.arg(QString::fromLatin1(kRepoOwner), QString::fromLatin1(kRepoName))
@@ -209,11 +383,12 @@ void GitHubUpdater::checkForUpdates(
 	const auto cachedEtag = includeBeta ? snap.cachedEtagBeta : snap.cachedEtagRelease;
 	const auto cachedJson = includeBeta ? snap.cachedJsonBeta : snap.cachedJsonRelease;
 
-	const auto weakController = base::make_weak(controller);
+	const auto weakController = controller
+		? base::make_weak(controller)
+		: base::weak_ptr<Window::SessionController>();
 	auto *nam = new QNetworkAccessManager();
 	auto *reply = nam->get(MakeGitHubRequest(apiUrl, cachedEtag, true));
 	QObject::connect(reply, &QNetworkReply::finished, [=, this] {
-		_checking = false;
 		const auto status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
 		const auto etag = QString::fromUtf8(reply->rawHeader("ETag"));
 		QByteArray payload;
@@ -221,6 +396,9 @@ void GitHubUpdater::checkForUpdates(
 
 		if (status == 304 && !cachedJson.isEmpty()) {
 			payload = cachedJson.toUtf8();
+			Config::Instance().update([](ConfigData &d) {
+				d.lastUpdateCheckMs = QDateTime::currentMSecsSinceEpoch();
+			});
 		} else if (status == 403 && !cachedJson.isEmpty()) {
 			payload = cachedJson.toUtf8();
 		} else if (reply->error() == QNetworkReply::NoError && status >= 200 && status < 300) {
@@ -244,45 +422,45 @@ void GitHubUpdater::checkForUpdates(
 		reply->deleteLater();
 		nam->deleteLater();
 
+		const auto release = ParseReleasePayload(payload, includeBeta);
 		const auto strong = weakController.get();
-		if (!strong) {
-			return;
-		}
-
-		std::optional<GitHubReleaseInfo> release;
-		if (!payload.isEmpty()) {
-			const auto doc = QJsonDocument::fromJson(payload);
-			if (doc.isObject()) {
-				release = ParseReleaseObject(doc.object());
-			} else if (doc.isArray()) {
-				for (const auto &v : doc.array()) {
-					if (auto parsed = ParseReleaseObject(v.toObject())) {
-						if (includeBeta || !parsed->prerelease) {
-							release = std::move(parsed);
-							break;
-						}
-					}
-				}
-			}
-		}
 
 		if (release && IsVersionNewer(release->tagName, QString::fromLatin1(kVersionStr))) {
-			const auto cur = Config::Instance().snapshot();
-			if (!force
-				&& cur.dismissedUpdateTag == release->tagName
-				&& std::abs(QDateTime::currentMSecsSinceEpoch() - cur.dismissedUpdateTimeMs) < kRemindLaterMs) {
+			_latest = *release;
+			if (_readyTag != release->tagName) {
+				_readyArchivePath.clear();
+				_readyTag.clear();
+			}
+			if (tryUseCachedArchive(*release, release->expectedSha256)) {
+				if (force && strong) {
+					ShowUpdateDialog(strong, *release);
+				}
 				return;
 			}
-			ShowUpdateDialog(strong, *release);
+			setState(UpdateState::Available);
+			if (Config::GetUpdateChannel() != UpdateChannel::Off) {
+				startBackgroundDownload(strong);
+			}
+			if (force && strong) {
+				ShowUpdateDialog(strong, *release);
+			}
 			return;
 		}
 
-		if (force) {
-			if (!errorStr.isEmpty()) {
+		if (!errorStr.isEmpty()) {
+			_lastError = errorStr;
+			setState(UpdateState::Failed);
+			if (force && strong) {
 				strong->showToast(Tr(
 					u"Update check failed: "_q,
 					u"Ошибка проверки обновлений: "_q) + errorStr);
-			} else {
+			}
+		} else {
+			_latest = std::nullopt;
+			_readyArchivePath.clear();
+			_readyTag.clear();
+			setState(UpdateState::Idle);
+			if (force && strong) {
 				strong->showToast(Tr(
 					u"HelixGram Desktop is up to date (v"_q,
 					u"У вас последняя версия HelixGram Desktop (v"_q)
@@ -290,6 +468,427 @@ void GitHubUpdater::checkForUpdates(
 			}
 		}
 	});
+}
+
+void GitHubUpdater::startBackgroundDownload(Window::SessionController *controller) {
+	Q_UNUSED(controller);
+	if (!_latest) {
+		return;
+	}
+	if (_state == UpdateState::Downloading || _state == UpdateState::Verifying) {
+		return;
+	}
+	const auto info = *_latest;
+	if (_state == UpdateState::Ready
+		&& _readyTag == info.tagName
+		&& QFileInfo::exists(_readyArchivePath)) {
+		return;
+	}
+
+	cleanupDownloadResources();
+	_downloadedBytes = 0;
+	_totalBytes = info.assetSize;
+	_downloadPercent = 0;
+	_lastError.clear();
+	setState(UpdateState::Downloading);
+
+	_dlNam = new QNetworkAccessManager();
+	if (!info.expectedSha256.isEmpty() || info.checksumsUrl.isEmpty()) {
+		beginDownloadWithSha(info, info.expectedSha256);
+		return;
+	}
+
+	auto *sumReply = _dlNam->get(MakeGitHubRequest(info.checksumsUrl, QString(), false));
+	_dlReply = sumReply;
+	QObject::connect(sumReply, &QNetworkReply::finished, [this, info, sumReply] {
+		if (_dlReply != sumReply) {
+			sumReply->deleteLater();
+			return;
+		}
+		_dlReply = nullptr;
+		QString expected;
+		if (sumReply->error() == QNetworkReply::NoError) {
+			expected = ParseSha256FromSums(sumReply->readAll(), info.assetName);
+		}
+		sumReply->deleteLater();
+		if (_state != UpdateState::Downloading) {
+			return;
+		}
+		beginDownloadWithSha(info, expected);
+	});
+}
+
+void GitHubUpdater::beginDownloadWithSha(
+		const GitHubReleaseInfo &info,
+		const QString &expectedSha) {
+	if (tryUseCachedArchive(info, expectedSha)) {
+		cleanupDownloadResources();
+		return;
+	}
+
+	const auto dir = UpdatesDirPath();
+	cleanupOldArchives(dir, info.assetName);
+
+	_dlTargetPath = QDir(dir).filePath(info.assetName);
+	_dlPartPath = _dlTargetPath + u".part"_q;
+
+	_dlFile = new QFile(_dlPartPath);
+	if (!_dlFile->open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+		_lastError = Tr(u"Cannot create update file."_q, u"Не удалось создать файл обновления."_q);
+		cleanupDownloadResources();
+		setState(UpdateState::Failed);
+		return;
+	}
+	_dlHasher = new QCryptographicHash(QCryptographicHash::Sha256);
+	if (!_dlNam) {
+		_dlNam = new QNetworkAccessManager();
+	}
+
+	auto *reply = _dlNam->get(MakeGitHubRequest(info.assetUrl, QString(), false));
+	_dlReply = reply;
+
+	QObject::connect(reply, &QNetworkReply::readyRead, [this, reply] {
+		if (_dlReply != reply || !_dlFile || !_dlHasher) {
+			return;
+		}
+		const auto chunk = reply->readAll();
+		if (!chunk.isEmpty()) {
+			[[maybe_unused]] const auto w = _dlFile->write(chunk);
+			_dlHasher->addData(chunk);
+		}
+	});
+
+	QObject::connect(reply, &QNetworkReply::downloadProgress, [this, info, reply](qint64 rec, qint64 tot) {
+		if (_dlReply != reply) {
+			return;
+		}
+		const auto total = (tot > 0) ? tot : info.assetSize;
+		const auto pct = (total > 0) ? std::clamp(int((rec * 100) / total), 0, 100) : 0;
+		const auto changed = (pct != _downloadPercent) || (rec - _downloadedBytes >= 512 * 1024);
+		_downloadedBytes = rec;
+		_totalBytes = total;
+		_downloadPercent = pct;
+		if (changed) {
+			_stateChanged.fire({});
+		}
+	});
+
+	QObject::connect(reply, &QNetworkReply::finished, [this, info, expectedSha, reply] {
+		if (_dlReply != reply) {
+			reply->deleteLater();
+			return;
+		}
+		_dlReply = nullptr;
+
+		if (_dlFile && _dlHasher) {
+			const auto rem = reply->readAll();
+			if (!rem.isEmpty()) {
+				[[maybe_unused]] const auto w = _dlFile->write(rem);
+				_dlHasher->addData(rem);
+			}
+			_dlFile->flush();
+			_dlFile->close();
+		}
+
+		const auto ok = (reply->error() == QNetworkReply::NoError);
+		const auto err = reply->errorString();
+		const auto actualSha = _dlHasher
+			? QString::fromLatin1(_dlHasher->result().toHex()).toLower()
+			: QString();
+
+		reply->deleteLater();
+		delete _dlHasher;
+		_dlHasher = nullptr;
+		delete _dlFile;
+		_dlFile = nullptr;
+		if (_dlNam) {
+			_dlNam->deleteLater();
+			_dlNam = nullptr;
+		}
+
+		if (!ok) {
+			QFile::remove(_dlPartPath);
+			_lastError = err;
+			setState(UpdateState::Failed);
+			return;
+		}
+
+		setState(UpdateState::Verifying);
+		if (!expectedSha.isEmpty() && actualSha != expectedSha.toLower()) {
+			QFile::remove(_dlPartPath);
+			_lastError = Tr(
+				u"SHA-256 verification failed! Downloaded file removed."_q,
+				u"Ошибка проверки SHA-256! Скачанный файл удалён."_q);
+			setState(UpdateState::Failed);
+			return;
+		}
+
+		QFile::remove(_dlTargetPath);
+		if (!QFile::rename(_dlPartPath, _dlTargetPath)) {
+			QFile::remove(_dlPartPath);
+			_lastError = Tr(
+				u"Cannot finalize update file."_q,
+				u"Не удалось сохранить файл обновления."_q);
+			setState(UpdateState::Failed);
+			return;
+		}
+
+		_readyArchivePath = _dlTargetPath;
+		_readyTag = info.tagName;
+		_downloadedBytes = QFileInfo(_dlTargetPath).size();
+		_totalBytes = _downloadedBytes;
+		_downloadPercent = 100;
+		_lastError.clear();
+		setState(UpdateState::Ready);
+	});
+}
+
+void GitHubUpdater::cancelDownload() {
+	if (_state != UpdateState::Downloading && _state != UpdateState::Verifying) {
+		return;
+	}
+	cleanupDownloadResources();
+	if (!_dlPartPath.isEmpty()) {
+		QFile::remove(_dlPartPath);
+	}
+	_downloadedBytes = 0;
+	_downloadPercent = 0;
+	setState(_latest ? UpdateState::Available : UpdateState::Idle);
+}
+
+bool GitHubUpdater::applyUpdateAndRestart(QString *errorOut) {
+	auto setErr = [&](const QString &msg) {
+		if (errorOut) {
+			*errorOut = msg;
+		}
+	};
+	if (_readyArchivePath.isEmpty() || !QFileInfo::exists(_readyArchivePath)) {
+		setErr(Tr(u"Update archive not found."_q, u"Архив обновления не найден."_q));
+		return false;
+	}
+
+	const auto pid = QCoreApplication::applicationPid();
+	const auto exePath = QCoreApplication::applicationFilePath();
+	const auto appDir = QCoreApplication::applicationDirPath();
+
+#if defined(Q_OS_WIN)
+	const auto scriptPath = QDir::toNativeSeparators(
+		QDir(QDir::tempPath()).filePath(QString(u"helix_apply_update_%1.ps1"_q).arg(pid)));
+	const QString script =
+		u"param([int]$AppPid, [string]$ZipPath, [string]$AppDir, [string]$ExePath)\r\n"
+		"$ErrorActionPreference = 'Stop'\r\n"
+		"for ($i = 0; $i -lt 120; $i++) {\r\n"
+		"  if (-not (Get-Process -Id $AppPid -ErrorAction SilentlyContinue)) { break }\r\n"
+		"  Start-Sleep -Milliseconds 250\r\n"
+		"}\r\n"
+		"Start-Sleep -Milliseconds 400\r\n"
+		"$stage = Join-Path $env:TEMP ('helix_stage_' + [guid]::NewGuid().ToString('N'))\r\n"
+		"try {\r\n"
+		"  Add-Type -AssemblyName System.IO.Compression.FileSystem\r\n"
+		"  [System.IO.Compression.ZipFile]::ExtractToDirectory($ZipPath, $stage)\r\n"
+		"  $newExe = Get-ChildItem -Path $stage -Recurse -Filter 'HelixGram.exe' | Select-Object -First 1\r\n"
+		"  if (-not $newExe) { throw 'HelixGram.exe not found in archive' }\r\n"
+		"  $srcDir = $newExe.DirectoryName\r\n"
+		"  Copy-Item -Path (Join-Path $srcDir '*') -Destination $AppDir -Recurse -Force\r\n"
+		"  Remove-Item -Path $ZipPath -Force -ErrorAction SilentlyContinue\r\n"
+		"} finally {\r\n"
+		"  Remove-Item -Path $stage -Recurse -Force -ErrorAction SilentlyContinue\r\n"
+		"}\r\n"
+		"Start-Process -FilePath $ExePath -WorkingDirectory $AppDir\r\n"
+		"Remove-Item -Path $PSCommandPath -Force -ErrorAction SilentlyContinue\r\n"_q;
+
+	QFile sf(scriptPath);
+	if (!sf.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+		setErr(Tr(u"Cannot write updater script."_q, u"Не удалось создать скрипт обновления."_q));
+		return false;
+	}
+	const QByteArray bom("\xEF\xBB\xBF", 3);
+	const auto body = script.toUtf8();
+	const auto written = sf.write(bom) + sf.write(body);
+	sf.close();
+	if (written != bom.size() + body.size()) {
+		QFile::remove(scriptPath);
+		setErr(Tr(u"Cannot write updater script."_q, u"Не удалось записать скрипт обновления."_q));
+		return false;
+	}
+
+	const auto nativeZip = QDir::toNativeSeparators(_readyArchivePath);
+	const auto nativeDir = QDir::toNativeSeparators(appDir);
+	const auto nativeExe = QDir::toNativeSeparators(exePath);
+
+	bool launched = false;
+	if (CanWriteDirectory(appDir)) {
+		launched = QProcess::startDetached(
+			u"powershell.exe"_q,
+			QStringList{
+				u"-NoProfile"_q,
+				u"-ExecutionPolicy"_q, u"Bypass"_q,
+				u"-WindowStyle"_q, u"Hidden"_q,
+				u"-File"_q, scriptPath,
+				QString::number(pid),
+				nativeZip,
+				nativeDir,
+				nativeExe,
+			});
+	} else {
+		const auto params = QString(
+			u"-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File %1 %2 %3 %4 %5"_q)
+			.arg(
+				QuoteWinArg(scriptPath),
+				QString::number(pid),
+				QuoteWinArg(nativeZip),
+				QuoteWinArg(nativeDir),
+				QuoteWinArg(nativeExe));
+		const auto paramsW = params.toStdWString();
+		const auto res = reinterpret_cast<intptr_t>(::ShellExecuteW(
+			nullptr,
+			L"runas",
+			L"powershell.exe",
+			paramsW.c_str(),
+			nullptr,
+			SW_HIDE));
+		launched = (res > 32);
+	}
+	if (!launched) {
+		QFile::remove(scriptPath);
+		setErr(Tr(u"Failed to launch updater."_q, u"Не удалось запустить установщик обновления."_q));
+		return false;
+	}
+	Core::Quit();
+	return true;
+
+#elif defined(Q_OS_MAC)
+	QDir bundleDir(appDir);
+	QString appBundle;
+	for (int depth = 0; depth < 4; ++depth) {
+		if (bundleDir.dirName().endsWith(u".app"_q, Qt::CaseInsensitive)) {
+			appBundle = bundleDir.absolutePath();
+			break;
+		}
+		if (!bundleDir.cdUp()) {
+			break;
+		}
+	}
+	if (appBundle.isEmpty()) {
+		setErr(Tr(
+			u"Cannot locate .app bundle for auto-replace."_q,
+			u"Не удалось определить путь к .app-пакету."_q));
+		return false;
+	}
+	const auto scriptPath = QDir(QDir::tempPath()).filePath(
+		QString(u"helix_apply_update_%1.sh"_q).arg(pid));
+	const QString script =
+		u"#!/bin/sh\n"
+		"set -eu\n"
+		"APP_PID=\"$1\"\n"
+		"ARCHIVE=\"$2\"\n"
+		"APP_BUNDLE=\"$3\"\n"
+		"i=0\n"
+		"while kill -0 \"$APP_PID\" 2>/dev/null && [ \"$i\" -lt 120 ]; do\n"
+		"  sleep 0.25\n"
+		"  i=$((i + 1))\n"
+		"done\n"
+		"STAGE=\"$(mktemp -d \"${TMPDIR:-/tmp}/helix_stage.XXXXXX\")\"\n"
+		"cleanup() { rm -rf \"$STAGE\"; }\n"
+		"trap cleanup EXIT\n"
+		"ditto -xk \"$ARCHIVE\" \"$STAGE\"\n"
+		"NEW_APP=\"$(find \"$STAGE\" -maxdepth 2 -type d -name '*.app' | head -n 1)\"\n"
+		"[ -n \"$NEW_APP\" ] || exit 1\n"
+		"BACKUP=\"${APP_BUNDLE}.old\"\n"
+		"rm -rf \"$BACKUP\"\n"
+		"mv \"$APP_BUNDLE\" \"$BACKUP\"\n"
+		"if mv \"$NEW_APP\" \"$APP_BUNDLE\"; then\n"
+		"  rm -rf \"$BACKUP\"\n"
+		"  rm -f \"$ARCHIVE\"\n"
+		"  xattr -dr com.apple.quarantine \"$APP_BUNDLE\" 2>/dev/null || true\n"
+		"else\n"
+		"  mv \"$BACKUP\" \"$APP_BUNDLE\" || true\n"
+		"  exit 1\n"
+		"fi\n"
+		"open -n \"$APP_BUNDLE\"\n"
+		"rm -f \"$0\"\n"_q;
+
+	QFile sf(scriptPath);
+	if (!sf.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+		setErr(Tr(u"Cannot write updater script."_q, u"Не удалось создать скрипт обновления."_q));
+		return false;
+	}
+	const auto body = script.toUtf8();
+	const auto written = sf.write(body);
+	sf.close();
+	if (written != body.size()) {
+		QFile::remove(scriptPath);
+		setErr(Tr(u"Cannot write updater script."_q, u"Не удалось записать скрипт обновления."_q));
+		return false;
+	}
+	[[maybe_unused]] const auto permOk = QFile::setPermissions(
+		scriptPath,
+		QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+
+	if (!QProcess::startDetached(
+			u"/bin/sh"_q,
+			QStringList{ scriptPath, QString::number(pid), _readyArchivePath, appBundle })) {
+		QFile::remove(scriptPath);
+		setErr(Tr(u"Failed to launch updater."_q, u"Не удалось запустить установщик обновления."_q));
+		return false;
+	}
+	Core::Quit();
+	return true;
+
+#else
+	const auto scriptPath = QDir(QDir::tempPath()).filePath(
+		QString(u"helix_apply_update_%1.sh"_q).arg(pid));
+	const QString script =
+		u"#!/bin/sh\n"
+		"set -eu\n"
+		"APP_PID=\"$1\"\n"
+		"ARCHIVE=\"$2\"\n"
+		"EXE_PATH=\"$3\"\n"
+		"i=0\n"
+		"while kill -0 \"$APP_PID\" 2>/dev/null && [ \"$i\" -lt 120 ]; do\n"
+		"  sleep 0.25\n"
+		"  i=$((i + 1))\n"
+		"done\n"
+		"STAGE=\"$(mktemp -d \"${TMPDIR:-/tmp}/helix_stage.XXXXXX\")\"\n"
+		"cleanup() { rm -rf \"$STAGE\"; }\n"
+		"trap cleanup EXIT\n"
+		"tar -xJf \"$ARCHIVE\" -C \"$STAGE\"\n"
+		"NEW_BIN=\"$(find \"$STAGE\" -maxdepth 3 -type f -name 'HelixGram' | head -n 1)\"\n"
+		"[ -n \"$NEW_BIN\" ] || exit 1\n"
+		"chmod +x \"$NEW_BIN\"\n"
+		"cp -f \"$NEW_BIN\" \"${EXE_PATH}.new\"\n"
+		"mv -f \"${EXE_PATH}.new\" \"$EXE_PATH\"\n"
+		"rm -f \"$ARCHIVE\"\n"
+		"nohup \"$EXE_PATH\" >/dev/null 2>&1 &\n"
+		"rm -f \"$0\"\n"_q;
+
+	QFile sf(scriptPath);
+	if (!sf.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+		setErr(Tr(u"Cannot write updater script."_q, u"Не удалось создать скрипт обновления."_q));
+		return false;
+	}
+	const auto body = script.toUtf8();
+	const auto written = sf.write(body);
+	sf.close();
+	if (written != body.size()) {
+		QFile::remove(scriptPath);
+		setErr(Tr(u"Cannot write updater script."_q, u"Не удалось записать скрипт обновления."_q));
+		return false;
+	}
+	[[maybe_unused]] const auto permOk = QFile::setPermissions(
+		scriptPath,
+		QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+
+	if (!QProcess::startDetached(
+			u"/bin/sh"_q,
+			QStringList{ scriptPath, QString::number(pid), _readyArchivePath, exePath })) {
+		QFile::remove(scriptPath);
+		setErr(Tr(u"Failed to launch updater."_q, u"Не удалось запустить установщик обновления."_q));
+		return false;
+	}
+	Core::Quit();
+	return true;
+#endif
 }
 
 void ShowUpdateDialog(
@@ -325,138 +924,77 @@ void ShowUpdateDialog(
 			rpl::single(QString()),
 			st::boxLabel));
 
-		struct State {
-			QNetworkAccessManager *nam = nullptr;
-			QNetworkReply *reply = nullptr;
-			QString downloadedPath;
-			bool downloading = false;
-		};
-		const auto state = box->lifetime().make_state<State>();
-		box->lifetime().add([=] {
-			if (state->reply) {
-				state->reply->abort();
-				state->reply->deleteLater();
-				state->reply = nullptr;
-			}
-			if (state->nam) {
-				state->nam->deleteLater();
-				state->nam = nullptr;
-			}
-		});
+		const auto primaryText = box->lifetime().make_state<rpl::variable<QString>>(
+			Tr(u"Update & Restart"_q, u"Обновить и перезапустить"_q));
 
-		auto startDownload = [=](const QString &expectedSha) {
-			const auto dlDir = QStandardPaths::writableLocation(
-				QStandardPaths::DownloadLocation);
-			const auto dir = dlDir.isEmpty() ? Config::DataDir() : dlDir;
-			QDir().mkpath(dir);
-			const auto targetPath = QDir(dir).filePath(info.assetName);
-			const auto partPath = targetPath + u".part"_q;
-
-			auto *file = new QFile(partPath);
-			if (!file->open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-				delete file;
-				state->downloading = false;
-				statusLabel->setText(Tr(u"Cannot write download file."_q, u"Не удалось создать файл."_q));
-				return;
-			}
-
-			auto *hasher = new QCryptographicHash(QCryptographicHash::Sha256);
-			auto *reply = state->nam->get(MakeGitHubRequest(info.assetUrl, QString(), false));
-			state->reply = reply;
-
-			QObject::connect(reply, &QNetworkReply::readyRead, [=] {
-				const auto chunk = reply->readAll();
-				if (!chunk.isEmpty()) {
-					file->write(chunk);
-					hasher->addData(chunk);
-				}
-			});
-			QObject::connect(reply, &QNetworkReply::downloadProgress, [=](qint64 rec, qint64 tot) {
-				const auto total = (tot > 0) ? tot : info.assetSize;
-				const auto pct = (total > 0) ? int((rec * 100) / total) : 0;
+		const auto refreshUi = [=] {
+			const auto &upd = GitHubUpdater::Instance();
+			switch (upd.state()) {
+			case UpdateState::Ready:
 				statusLabel->setText(Tr(
-					u"Downloading: %1% (%2 / %3)"_q,
-					u"Загрузка: %1% (%2 / %3)"_q)
-					.arg(pct)
-					.arg(FormatBytes(rec), FormatBytes(total)));
-			});
-			QObject::connect(reply, &QNetworkReply::finished, [=] {
-				state->downloading = false;
-				state->reply = nullptr;
-				const auto rem = reply->readAll();
-				if (!rem.isEmpty()) {
-					file->write(rem);
-					hasher->addData(rem);
-				}
-				file->flush();
-				file->close();
-				const auto ok = (reply->error() == QNetworkReply::NoError);
-				const auto err = reply->errorString();
-				const auto actualSha = QString::fromLatin1(hasher->result().toHex()).toLower();
-				delete hasher;
-				delete file;
-				reply->deleteLater();
-
-				if (!ok) {
-					QFile::remove(partPath);
-					statusLabel->setText(Tr(u"Download failed: "_q, u"Ошибка загрузки: "_q) + err);
-					return;
-				}
-				if (!expectedSha.isEmpty() && actualSha != expectedSha.toLower()) {
-					QFile::remove(partPath);
-					statusLabel->setText(Tr(
-						u"SHA-256 verification failed! File removed."_q,
-						u"Ошибка проверки SHA-256! Файл удалён."_q));
-					return;
-				}
-				QFile::remove(targetPath);
-				QFile::rename(partPath, targetPath);
-				state->downloadedPath = targetPath;
+					u"Update verified (SHA-256) and ready to install."_q,
+					u"Обновление проверено (SHA-256) и готово к установке."_q));
+				*primaryText = Tr(u"Update & Restart"_q, u"Обновить и перезапустить"_q);
+				break;
+			case UpdateState::Downloading:
 				statusLabel->setText(Tr(
-					u"Verified (SHA-256) and saved to: "_q,
-					u"Проверено (SHA-256) и сохранено в: "_q) + targetPath);
-				QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(targetPath).absolutePath()));
-			});
+					u"Downloading in background: %1% (%2 / %3)"_q,
+					u"Загрузка в фоне: %1% (%2 / %3)"_q)
+					.arg(upd.downloadPercent())
+					.arg(FormatBytes(upd.downloadedBytes()), FormatBytes(upd.totalBytes())));
+				*primaryText = Tr(u"Cancel Download"_q, u"Отменить загрузку"_q);
+				break;
+			case UpdateState::Verifying:
+				statusLabel->setText(Tr(
+					u"Verifying SHA-256 checksum..."_q,
+					u"Проверка контрольной суммы SHA-256..."_q));
+				*primaryText = Tr(u"Verifying..."_q, u"Проверка..."_q);
+				break;
+			case UpdateState::Failed:
+				statusLabel->setText(Tr(u"Error: "_q, u"Ошибка: "_q) + upd.lastError());
+				*primaryText = Tr(u"Retry Download"_q, u"Повторить загрузку"_q);
+				break;
+			default:
+				statusLabel->setText(QString());
+				*primaryText = Tr(u"Download & Update"_q, u"Скачать и обновить"_q);
+				break;
+			}
 		};
 
-		box->addButton(rpl::single(Tr(u"Download & Verify"_q, u"Скачать и проверить"_q)), [=] {
-			if (!state->downloadedPath.isEmpty()) {
-				QDesktopServices::openUrl(
-					QUrl::fromLocalFile(QFileInfo(state->downloadedPath).absolutePath()));
-				return;
-			}
-			if (state->downloading) {
-				return;
-			}
-			state->downloading = true;
-			if (!state->nam) {
-				state->nam = new QNetworkAccessManager();
-			}
-			statusLabel->setText(Tr(u"Starting download..."_q, u"Начинаю загрузку..."_q));
-			if (!info.expectedSha256.isEmpty() || info.checksumsUrl.isEmpty()) {
-				startDownload(info.expectedSha256);
-				return;
-			}
-			auto *sumReply = state->nam->get(MakeGitHubRequest(info.checksumsUrl, QString(), false));
-			QObject::connect(sumReply, &QNetworkReply::finished, [=] {
-				QString expected;
-				if (sumReply->error() == QNetworkReply::NoError) {
-					expected = ParseSha256FromSums(sumReply->readAll(), info.assetName);
+		refreshUi();
+		GitHubUpdater::Instance().stateChanged(
+		) | rpl::on_next([=] {
+			refreshUi();
+		}, box->lifetime());
+
+		box->addButton(primaryText->value(), [=] {
+			auto &upd = GitHubUpdater::Instance();
+			if (upd.state() == UpdateState::Ready) {
+				QString err;
+				if (!upd.applyUpdateAndRestart(&err)) {
+					statusLabel->setText(err);
+					if (!upd.readyArchivePath().isEmpty()) {
+						QDesktopServices::openUrl(QUrl::fromLocalFile(
+							QFileInfo(upd.readyArchivePath()).absolutePath()));
+					}
 				}
-				sumReply->deleteLater();
-				startDownload(expected);
-			});
+				return;
+			}
+			if (upd.state() == UpdateState::Downloading) {
+				upd.cancelDownload();
+				return;
+			}
+			if (upd.state() == UpdateState::Verifying) {
+				return;
+			}
+			upd.startBackgroundDownload(controller);
 		});
 
 		box->addLeftButton(rpl::single(Tr(u"Open GitHub"_q, u"Открыть GitHub"_q)), [=] {
 			File::OpenUrl(info.htmlUrl);
 		});
 
-		box->addButton(rpl::single(Tr(u"Later"_q, u"Позже"_q)), [=] {
-			Config::Instance().update([&](ConfigData &d) {
-				d.dismissedUpdateTag = info.tagName;
-				d.dismissedUpdateTimeMs = QDateTime::currentMSecsSinceEpoch();
-			});
+		box->addButton(rpl::single(Tr(u"Close"_q, u"Закрыть"_q)), [=] {
 			box->closeBox();
 		});
 	}));

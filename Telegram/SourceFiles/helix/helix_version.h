@@ -7,8 +7,8 @@
 
 namespace Helix {
 
-inline constexpr auto kVersionStr = "7.5.3.2";
-inline constexpr auto kBuildNumber = 2;
+inline constexpr auto kVersionStr = "7.5.3.3";
+inline constexpr auto kBuildNumber = 3;
 inline constexpr auto kRepoOwner = "Dushnilin";
 inline constexpr auto kRepoName = "HelixGram-Desktop";
 

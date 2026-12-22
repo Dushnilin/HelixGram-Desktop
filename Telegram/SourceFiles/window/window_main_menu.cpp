@@ -7,6 +7,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "window/window_main_menu.h"
 
+#include "helix/helix_updater.h"
+#include "helix/helix_version.h"
+
 #include "api/api_news_feed.h"
 #include "apiwrap.h"
 #include "base/event_filter.h"
@@ -384,18 +387,15 @@ MainMenu::MainMenu(
 	parentResized();
 
 	_telegram->setMarkedText(tr::link(
-		u"Telegram Desktop"_q,
-		u"https://desktop.telegram.org"_q));
+		u"HelixGram Desktop"_q,
+		u"https://github.com/Dushnilin/HelixGram-Desktop"_q));
 	_telegram->setLinksTrusted();
-	// The canary version is too long for the "Version {version}" form.
 	_version->setMarkedText(
 		tr::link(
-			Core::BuildIsCanary
-				? currentVersionShortText()
-				: tr::lng_settings_current_version(
-					tr::now,
-					lt_version,
-					currentVersionShortText()),
+			tr::lng_settings_current_version(
+				tr::now,
+				lt_version,
+				QString::fromLatin1(Helix::kVersionStr)),
 			1) // Link 1.
 		.append(QChar(' '))
 		.append(QChar(8211))
@@ -403,7 +403,9 @@ MainMenu::MainMenu(
 		.append(tr::link(tr::lng_menu_about(tr::now), 2))); // Link 2.
 	_version->setLink(
 		1,
-		std::make_shared<UrlClickHandler>(Core::App().changelogLink()));
+		std::make_shared<LambdaClickHandler>([controller] {
+			Helix::GitHubUpdater::Instance().checkForUpdates(controller, true);
+		}));
 	_version->setLink(
 		2,
 		std::make_shared<LambdaClickHandler>([=] {

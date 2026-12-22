@@ -7,7 +7,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "dialogs/dialogs_widget.h"
 
+#include "helix/helix_updater.h"
 #include "helix/helix_vault.h"
+#include "helix/helix_version.h"
 
 #include "api/api_authorizations.h"
 #include "api/api_chat_filters.h"
@@ -506,6 +508,13 @@ Widget::Widget(
 			checker.isLatest(),
 			checker.failed(),
 			checker.ready()
+		) | rpl::on_next([=] {
+			checkUpdateStatus();
+		}, lifetime());
+	} else {
+		rpl::merge(
+			rpl::single(rpl::empty),
+			Helix::GitHubUpdater::Instance().stateChanged()
 		) | rpl::on_next([=] {
 			checkUpdateStatus();
 		}, lifetime());
@@ -2628,9 +2637,68 @@ QPixmap Widget::grabForFolderSlideAnimation() {
 }
 
 void Widget::checkUpdateStatus() {
-	Expects(!Core::UpdaterDisabled());
-
 	if (_layout == Layout::Child) {
+		return;
+	}
+
+	if (Core::UpdaterDisabled()) {
+		auto &upd = Helix::GitHubUpdater::Instance();
+		const auto st = upd.state();
+		const auto showButton = (st == Helix::UpdateState::Ready
+			|| st == Helix::UpdateState::Available
+			|| st == Helix::UpdateState::Downloading
+			|| st == Helix::UpdateState::Verifying);
+		if (showButton) {
+			const auto label = [&] {
+				if (st == Helix::UpdateState::Downloading) {
+					return Helix::Tr(
+						u"Downloading %1%"_q,
+						u"Загрузка %1%"_q).arg(upd.downloadPercent());
+				} else if (st == Helix::UpdateState::Verifying) {
+					return Helix::Tr(
+						u"Verifying update..."_q,
+						u"Проверка обновления..."_q);
+				}
+				return Helix::Tr(
+					u"Update HelixGram"_q,
+					u"Обновить HelixGram"_q);
+			}();
+			if (!_updateTelegram) {
+				_updateTelegram.create(
+					this,
+					label,
+					st::dialogsUpdateButton,
+					st::dialogsInstallUpdate,
+					st::dialogsInstallUpdateOver,
+					true);
+				_updateTelegram->show();
+				const auto ctrl = controller();
+				_updateTelegram->setClickedCallback([ctrl] {
+					auto &u = Helix::GitHubUpdater::Instance();
+					if (u.state() == Helix::UpdateState::Ready) {
+						QString err;
+						if (!u.applyUpdateAndRestart(&err)) {
+							if (const auto info = u.latestRelease()) {
+								Helix::ShowUpdateDialog(ctrl, *info);
+							} else if (!err.isEmpty()) {
+								ctrl->showToast(err);
+							}
+						}
+					} else if (const auto info = u.latestRelease()) {
+						Helix::ShowUpdateDialog(ctrl, *info);
+					}
+				});
+				if (_connecting) {
+					_connecting->raise();
+				}
+				updateControlsGeometry();
+			} else {
+				_updateTelegram->setText(label);
+			}
+		} else if (_updateTelegram) {
+			_updateTelegram.destroy();
+			updateControlsGeometry();
+		}
 		return;
 	}
 
