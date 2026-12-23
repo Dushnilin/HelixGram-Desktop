@@ -30,7 +30,6 @@
     <Property Id="ARPPRODUCTICON" Value="HelixGramIcon.ico" />
     <Property Id="ARPHELPLINK" Value="https://github.com/Dushnilin/HelixGram-Desktop" />
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/Dushnilin/HelixGram-Desktop" />
-    <Property Id="ARPNOMODIFY" Value="1" />
 
     <StandardDirectory Id="AppDataFolder">
       <Directory Id="INSTALLFOLDER" Name="HelixGram Desktop" />
