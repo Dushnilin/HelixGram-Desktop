@@ -97,7 +97,7 @@
     <Feature Id="ProductFeature"
              Title="HelixGram Desktop"
              Level="1"
-             Absent="disallow">
+             AllowAbsent="no">
       <ComponentRef Id="InstallFolderCleanup" />
       <ComponentGroupRef Id="AppFilesGroup" />
       <ComponentRef Id="StartMenuShortcuts" />
