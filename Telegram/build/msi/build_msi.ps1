@@ -229,30 +229,38 @@ $($sbRefs.ToString().TrimEnd())
         function Get-MsiProp([string]$Name) {
             $sql = 'SELECT `Value` FROM `Property` WHERE `Property`=''{0}''' -f $Name
             $v = $db.OpenView($sql)
-            $v.Execute()
+            [void]$v.Execute()
             $rec = $v.Fetch()
-            $res = if ($rec) { $rec.StringData(1) } else { "" }
-            $v.Close()
+            $res = if ($rec) { [string]$rec.StringData(1) } else { "" }
+            [void]$v.Close()
             return $res
         }
         $pName = Get-MsiProp "ProductName"
         $pVer = Get-MsiProp "ProductVersion"
         $pUp = Get-MsiProp "UpgradeCode"
         Write-Host "MSI Verification -> ProductName='$pName', ProductVersion='$pVer', UpgradeCode='$pUp'"
-        if ($pName -ne "HelixGram Desktop") { throw "Unexpected ProductName: $pName" }
-        if ($pVer -ne $productVersion) { throw "Unexpected ProductVersion: $pVer" }
+        if ($pName -ne "HelixGram Desktop") { throw "Unexpected ProductName: '$pName'" }
+        if ($pVer -ne $productVersion) { throw "Unexpected ProductVersion: '$pVer'" }
 
         $vFiles = $db.OpenView('SELECT `File`, `FileName` FROM `File`')
-        $vFiles.Execute()
+        [void]$vFiles.Execute()
         $foundExe = $false
         $msiFiles = 0
         while ($r = $vFiles.Fetch()) {
             $msiFiles++
-            if ($r.StringData(1) -eq "HelixGramExe") { $foundExe = $true }
+            if ([string]$r.StringData(1) -eq "HelixGramExe") { $foundExe = $true }
         }
-        $vFiles.Close()
+        [void]$vFiles.Close()
         Write-Host "MSI File table count: $msiFiles (HelixGramExe present: $foundExe)"
         if (-not $foundExe) { throw "HelixGramExe missing from MSI File table!" }
+
+        $vSc = $db.OpenView('SELECT `Shortcut`, `Name` FROM `Shortcut`')
+        [void]$vSc.Execute()
+        $scCount = 0
+        while ($r = $vSc.Fetch()) { $scCount++ }
+        [void]$vSc.Close()
+        Write-Host "MSI Shortcut table count: $scCount"
+        if ($scCount -lt 2) { throw "Expected at least 2 shortcuts in MSI, found $scCount" }
     } finally {
         [System.Runtime.InteropServices.Marshal]::ReleaseComObject($db) | Out-Null
         [System.Runtime.InteropServices.Marshal]::ReleaseComObject($installer) | Out-Null
