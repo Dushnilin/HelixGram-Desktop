@@ -11,7 +11,7 @@ on:
         required: true
         type: string
       win_run_id:
-        description: 'Optional existing Windows build run ID (skip rebuild when all 3 run IDs are set)'
+        description: 'Optional existing Windows build run ID (skip rebuild when any run ID is set)'
         required: false
         default: ''
         type: string
@@ -25,6 +25,11 @@ on:
         required: false
         default: ''
         type: string
+      target_sha:
+        description: 'Optional commit SHA for the release tag (defaults to current HEAD)'
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: write
@@ -32,7 +37,7 @@ permissions:
 
 jobs:
   build:
-    if: ${{ inputs.win_run_id == '' || inputs.linux_run_id == '' || inputs.macos_run_id == '' }}
+    if: ${{ inputs.win_run_id == '' && inputs.linux_run_id == '' && inputs.macos_run_id == '' }}
     uses: ./.github/workflows/build.yml
     with:
       only_cache: false
@@ -62,25 +67,57 @@ jobs:
           LIN_RUN: ${{ inputs.linux_run_id }}
           MAC_RUN: ${{ inputs.macos_run_id }}
         run: |
+          set -euo pipefail
           mkdir -p dist
-          gh run download "$WIN_RUN" -R "$REPO" -n helixgram-win64 -D dist
-          gh run download "$LIN_RUN" -R "$REPO" -n helixgram-linux-x64 -D dist
-          gh run download "$MAC_RUN" -R "$REPO" -n helixgram-macos-arm64 -D dist
+          if [ -n "$WIN_RUN" ]; then
+            gh run download "$WIN_RUN" -R "$REPO" -n helixgram-win64 -D dist
+          fi
+          if [ -n "$LIN_RUN" ]; then
+            gh run download "$LIN_RUN" -R "$REPO" -n helixgram-linux-x64 -D dist
+          fi
+          if [ -n "$MAC_RUN" ]; then
+            gh run download "$MAC_RUN" -R "$REPO" -n helixgram-macos-arm64 -D dist
+          fi
           ls -lh dist
 
       - name: Verify archives, prepare versioned assets & SHA256SUMS
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
           TAG: ${{ inputs.release_tag || github.ref_name }}
         run: |
           set -euo pipefail
-          unzip -Z1 dist/HelixGram-win64-portable.zip | grep -F "HelixGram.exe" >/dev/null
-          tar -tf dist/HelixGram-linux-x64.tar.xz | grep -F "HelixGram" >/dev/null
-          unzip -Z1 dist/HelixGram-macos-arm64.zip | grep -F "HelixGram.app/" >/dev/null
           mkdir -p release-assets
-          mv dist/HelixGram-win64-portable.zip "release-assets/HelixGram-${TAG}-win64-portable.zip"
-          mv dist/HelixGram-linux-x64.tar.xz "release-assets/HelixGram-${TAG}-linux-x64.tar.xz"
-          mv dist/HelixGram-macos-arm64.zip "release-assets/HelixGram-${TAG}-macos-arm64.zip"
-          (cd release-assets && sha256sum HelixGram-* > SHA256SUMS.txt)
+          COUNT=0
+          if [ -f dist/HelixGram-win64-portable.zip ]; then
+            unzip -Z1 dist/HelixGram-win64-portable.zip | grep -F "HelixGram.exe" >/dev/null
+            mv dist/HelixGram-win64-portable.zip "release-assets/HelixGram-${TAG}-win64-portable.zip"
+            COUNT=$((COUNT + 1))
+          fi
+          if [ -f dist/HelixGram-linux-x64.tar.xz ]; then
+            tar -tf dist/HelixGram-linux-x64.tar.xz | grep -F "HelixGram" >/dev/null
+            mv dist/HelixGram-linux-x64.tar.xz "release-assets/HelixGram-${TAG}-linux-x64.tar.xz"
+            COUNT=$((COUNT + 1))
+          fi
+          if [ -f dist/HelixGram-macos-arm64.zip ]; then
+            unzip -Z1 dist/HelixGram-macos-arm64.zip | grep -F "HelixGram.app/" >/dev/null
+            mv dist/HelixGram-macos-arm64.zip "release-assets/HelixGram-${TAG}-macos-arm64.zip"
+            COUNT=$((COUNT + 1))
+          fi
+          if [ "$COUNT" -eq 0 ]; then
+            echo "No release archives found in dist/"
+            exit 1
+          fi
+          (cd release-assets && sha256sum HelixGram-* > NEW_SHA256SUMS.txt)
+          if gh release download "$TAG" -R "$REPO" -p SHA256SUMS.txt -O prev_sums.txt >/dev/null 2>&1; then
+            awk 'NR==FNR { updated[$2]=1; next } !($2 in updated)' release-assets/NEW_SHA256SUMS.txt prev_sums.txt > release-assets/MERGED_SUMS.txt
+            cat release-assets/NEW_SHA256SUMS.txt >> release-assets/MERGED_SUMS.txt
+            sort -k2 release-assets/MERGED_SUMS.txt > release-assets/SHA256SUMS.txt
+            rm -f release-assets/MERGED_SUMS.txt prev_sums.txt
+          else
+            sort -k2 release-assets/NEW_SHA256SUMS.txt > release-assets/SHA256SUMS.txt
+          fi
+          rm -f release-assets/NEW_SHA256SUMS.txt
           ls -lh release-assets
           cat release-assets/SHA256SUMS.txt
 
@@ -89,23 +126,41 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           TAG: ${{ inputs.release_tag || github.ref_name }}
-          TARGET_SHA: ${{ github.sha }}
+          TARGET_SHA: ${{ inputs.target_sha || github.sha }}
         run: |
+          set -euo pipefail
           CHECKSUMS=$(cat release-assets/SHA256SUMS.txt)
+          PLATFORMS_STR=""
+          add_platform() {
+            if [ -z "$PLATFORMS_STR" ]; then
+              PLATFORMS_STR="$1"
+            else
+              PLATFORMS_STR="${PLATFORMS_STR}, $1"
+            fi
+          }
+          if grep -q "win64-portable.zip" release-assets/SHA256SUMS.txt; then
+            add_platform "Windows x64 (portable ZIP)"
+          fi
+          if grep -q "linux-x64.tar.xz" release-assets/SHA256SUMS.txt; then
+            add_platform "Linux x64 (portable tar.xz)"
+          fi
+          if grep -q "macos-arm64.zip" release-assets/SHA256SUMS.txt; then
+            add_platform "macOS Apple Silicon (arm64 ZIP)"
+          fi
           cat <<EOF > release-notes.md
           ## HelixGram Desktop ${TAG}
 
           - **Base:** Telegram Desktop \`7.5.3\`
-          - **Platforms:** Windows x64 (portable ZIP), Linux x64 (portable tar.xz), macOS Apple Silicon (arm64 ZIP)
+          - **Platforms:** ${PLATFORMS_STR}
           - **Isolated profile:** stores data in \`HelixGram Desktop\` / \`HelixGramDesktop\` without colliding with official Telegram Desktop.
 
           ### HelixGram+ Highlights
+          - **Native-Style Auto-Updater:** silent background release downloads with SHA-256 verification, native bottom update banner in the chat list, live status and restart button in Settings → Advanced → Version Info, and one-click in-place archive replacement + relaunch.
           - **Content Freedom & Anti-Restrictions:** bypass \`noforwards\` copy/save/forward restrictions (Smart Copy-Forward re-upload), view self-destructing TTL media without expiration, disable sponsored ads, allow screenshots everywhere.
-          - **ZIP Chat Archiver:** export any chat or selection (including restricted chats) into an offline ZIP archive with interactive HTML viewer, JSON, Markdown, cached media, merged deleted/edited history, and optional WinZip AES-256 encryption.
+          - **ZIP Chat & Forum Topic Archiver:** export any chat, single forum topic, or selection (including restricted chats) with custom archive filename into an offline ZIP archive with interactive HTML viewer, JSON, Markdown, cached media, merged deleted/edited history, and optional WinZip AES-256 encryption.
           - **Ghost Mode & Local History:** hide online status, read receipts, typing indicators, and story views; keep deleted messages locally with a \`🗑\` badge and log edit history in a dedicated Deleted Feed.
           - **AI Assistant:** OpenAI-compatible / Gemini / Ollama chat summarization with clickable \`[#id]\` message jumps and 6-mode compose rewrite/translation.
           - **Privacy & QoL:** Hidden Chats Vault (PIN-gated search), tracking URL cleaner, automatic EXIF metadata stripping on photos/images, private contact notes, and profile username/name change log.
-          - **Built-in GitHub Auto-Updater:** checks GitHub Releases with ETag caching and verifies downloaded archives via SHA-256.
 
           ### SHA-256 Checksums
           \`\`\`text
