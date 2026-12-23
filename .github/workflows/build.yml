@@ -17,15 +17,26 @@ on:
         default: false
         type: boolean
       platform:
-        description: 'Target platform to build (all, windows, linux, macos)'
+        description: 'Target platform to build (all, windows, msi, linux, macos)'
         required: false
         default: 'all'
         type: choice
         options:
           - all
           - windows
+          - msi
           - linux
           - macos
+      win_run_id:
+        description: 'Existing Windows build run ID (required when platform=msi)'
+        required: false
+        default: ''
+        type: string
+      release_tag:
+        description: 'Optional release version/tag override for MSI (e.g. v7.5.3.3)'
+        required: false
+        default: ''
+        type: string
   workflow_call:
     inputs:
       only_cache:
@@ -36,6 +47,10 @@ on:
         required: false
         default: ''
         type: string
+
+permissions:
+  contents: read
+  actions: read
 
 concurrency:
   group: helixgram-desktop-build-${{ github.event_name }}-${{ inputs.platform || 'all' }}-${{ github.ref }}
@@ -254,6 +269,73 @@ jobs:
         with:
           name: helixgram-win64
           path: artifact-win64/HelixGram-win64-portable.zip
+          retention-days: 7
+
+  windows-msi:
+    needs: windows-x64
+    if: ${{ always() && inputs.only_cache != true && (((inputs.platform || 'all') == 'all' || inputs.platform == 'windows') && needs.windows-x64.result == 'success' || (inputs.platform == 'msi' && inputs.win_run_id != '')) }}
+    name: Windows (x64 MSI)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      - name: Download portable ZIP from current run
+        if: ${{ needs.windows-x64.result == 'success' }}
+        uses: actions/download-artifact@v8
+        with:
+          name: helixgram-win64
+          path: dist-win64
+
+      - name: Download portable ZIP from existing run
+        if: ${{ needs.windows-x64.result != 'success' && inputs.win_run_id != '' }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          WIN_RUN: ${{ inputs.win_run_id }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path dist-win64 | Out-Null
+          gh run download "$env:WIN_RUN" -R "$env:REPO" -n helixgram-win64 -D dist-win64
+          Get-ChildItem dist-win64 | Select-Object Name, Length
+
+      - name: Install WiX Toolset 5.0.2
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          dotnet tool install --global wix --version 5.0.2
+          $toolsPath = Join-Path $env:USERPROFILE ".dotnet\tools"
+          "$toolsPath" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          $env:PATH = "$toolsPath;$env:PATH"
+          wix --version
+          wix extension add -g WixToolset.UI.wixext/5.0.2
+          wix extension add -g WixToolset.Util.wixext/5.0.2
+
+      - name: Build & Verify Windows MSI
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path artifact-win64-msi | Out-Null
+          $argsList = @(
+            '-PortableZip', 'dist-win64\HelixGram-win64-portable.zip',
+            '-OutputMsi', 'artifact-win64-msi\HelixGram-win64.msi'
+          )
+          if (-not [string]::IsNullOrWhiteSpace($env:RELEASE_TAG)) {
+            $argsList += @('-Version', $env:RELEASE_TAG)
+          }
+          & .\Telegram\build\msi\build_msi.ps1 @argsList
+
+      - name: Upload Windows MSI Artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: helixgram-win64-msi
+          path: artifact-win64-msi/HelixGram-win64.msi
           retention-days: 7
 
   linux-x64:

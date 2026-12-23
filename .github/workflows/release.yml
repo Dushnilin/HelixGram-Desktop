@@ -15,6 +15,11 @@ on:
         required: false
         default: ''
         type: string
+      win_msi_run_id:
+        description: 'Optional existing Windows MSI build run ID'
+        required: false
+        default: ''
+        type: string
       linux_run_id:
         description: 'Optional existing Linux build run ID'
         required: false
@@ -37,7 +42,7 @@ permissions:
 
 jobs:
   build:
-    if: ${{ inputs.win_run_id == '' && inputs.linux_run_id == '' && inputs.macos_run_id == '' }}
+    if: ${{ inputs.win_run_id == '' && inputs.win_msi_run_id == '' && inputs.linux_run_id == '' && inputs.macos_run_id == '' }}
     uses: ./.github/workflows/build.yml
     with:
       only_cache: false
@@ -64,6 +69,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           WIN_RUN: ${{ inputs.win_run_id }}
+          WIN_MSI_RUN: ${{ inputs.win_msi_run_id }}
           LIN_RUN: ${{ inputs.linux_run_id }}
           MAC_RUN: ${{ inputs.macos_run_id }}
         run: |
@@ -71,6 +77,9 @@ jobs:
           mkdir -p dist
           if [ -n "$WIN_RUN" ]; then
             gh run download "$WIN_RUN" -R "$REPO" -n helixgram-win64 -D dist
+          fi
+          if [ -n "$WIN_MSI_RUN" ]; then
+            gh run download "$WIN_MSI_RUN" -R "$REPO" -n helixgram-win64-msi -D dist
           fi
           if [ -n "$LIN_RUN" ]; then
             gh run download "$LIN_RUN" -R "$REPO" -n helixgram-linux-x64 -D dist
@@ -92,6 +101,15 @@ jobs:
           if [ -f dist/HelixGram-win64-portable.zip ]; then
             unzip -Z1 dist/HelixGram-win64-portable.zip | grep -F "HelixGram.exe" >/dev/null
             mv dist/HelixGram-win64-portable.zip "release-assets/HelixGram-${TAG}-win64-portable.zip"
+            COUNT=$((COUNT + 1))
+          fi
+          if [ -f dist/HelixGram-win64.msi ]; then
+            MAGIC=$(od -An -tx1 -N8 dist/HelixGram-win64.msi | tr -d ' \n')
+            if [ "$MAGIC" != "d0cf11e0a1b11ae1" ]; then
+              echo "Invalid MSI magic header: $MAGIC"
+              exit 1
+            fi
+            mv dist/HelixGram-win64.msi "release-assets/HelixGram-${TAG}-win64.msi"
             COUNT=$((COUNT + 1))
           fi
           if [ -f dist/HelixGram-linux-x64.tar.xz ]; then
@@ -140,6 +158,9 @@ jobs:
           }
           if grep -q "win64-portable.zip" release-assets/SHA256SUMS.txt; then
             add_platform "Windows x64 (portable ZIP)"
+          fi
+          if grep -q "win64.msi" release-assets/SHA256SUMS.txt; then
+            add_platform "Windows x64 (MSI installer)"
           fi
           if grep -q "linux-x64.tar.xz" release-assets/SHA256SUMS.txt; then
             add_platform "Linux x64 (portable tar.xz)"

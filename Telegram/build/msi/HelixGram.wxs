@@ -1,0 +1,130 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+
+  <Package Name="HelixGram Desktop"
+           Manufacturer="HelixGram"
+           Version="$(var.ProductVersion)"
+           UpgradeCode="6F8A4C2E-9B13-4E7D-A520-8C1F4D7B3E91"
+           Scope="perUser"
+           InstallerVersion="500"
+           Language="1033">
+
+    <SummaryInformation Description="HelixGram Desktop Installer (Windows x64)"
+                        Manufacturer="HelixGram" />
+
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
+
+    <util:CloseApplication Id="CloseHelixGram"
+                           Target="HelixGram.exe"
+                           CloseMessage="yes"
+                           EndSessionMessage="yes"
+                           TerminateProcess="0"
+                           Timeout="5"
+                           RebootPrompt="no" />
+
+    <Icon Id="HelixGramIcon.ico" SourceFile="$(var.IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="HelixGramIcon.ico" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/Dushnilin/HelixGram-Desktop" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/Dushnilin/HelixGram-Desktop" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+
+    <StandardDirectory Id="AppDataFolder">
+      <Directory Id="INSTALLFOLDER" Name="HelixGram Desktop" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="ApplicationProgramsFolder" Name="HelixGram Desktop" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="DesktopFolder" />
+
+    <Component Id="InstallFolderCleanup"
+               Directory="INSTALLFOLDER"
+               Guid="A1E7B420-6D38-4F91-9A2C-5E08D4B7C1F2">
+      <RemoveFolder Id="CleanInstallFolder" On="uninstall" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\HelixGram\Desktop"
+                     Name="InstallDir"
+                     Type="string"
+                     Value="[INSTALLFOLDER]"
+                     KeyPath="yes" />
+    </Component>
+
+    <Component Id="StartMenuShortcuts"
+               Directory="ApplicationProgramsFolder"
+               Guid="B4D2E81A-7C39-4F05-9E12-3A6B8C4D2E10">
+      <Shortcut Id="StartMenuAppShortcut"
+                Name="HelixGram Desktop"
+                Description="HelixGram Desktop"
+                Target="[INSTALLFOLDER]HelixGram.exe"
+                WorkingDirectory="INSTALLFOLDER"
+                Icon="HelixGramIcon.ico" />
+      <Shortcut Id="StartMenuUninstallShortcut"
+                Name="Uninstall HelixGram Desktop"
+                Description="Uninstall HelixGram Desktop"
+                Target="[System64Folder]msiexec.exe"
+                Arguments="/x [ProductCode]" />
+      <RemoveFolder Id="CleanStartMenuFolder" On="uninstall" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\HelixGram\Desktop"
+                     Name="StartMenuShortcuts"
+                     Type="integer"
+                     Value="1"
+                     KeyPath="yes" />
+    </Component>
+
+    <Component Id="DesktopShortcutComponent"
+               Directory="DesktopFolder"
+               Guid="C7E1F39B-2A84-4D60-B519-4E8A7C2F1D03">
+      <Shortcut Id="DesktopAppShortcut"
+                Name="HelixGram Desktop"
+                Description="HelixGram Desktop"
+                Target="[INSTALLFOLDER]HelixGram.exe"
+                WorkingDirectory="INSTALLFOLDER"
+                Icon="HelixGramIcon.ico" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\HelixGram\Desktop"
+                     Name="DesktopShortcut"
+                     Type="integer"
+                     Value="1"
+                     KeyPath="yes" />
+    </Component>
+
+    <Feature Id="ProductFeature"
+             Title="HelixGram Desktop"
+             Level="1"
+             Absent="disallow">
+      <ComponentRef Id="InstallFolderCleanup" />
+      <ComponentGroupRef Id="AppFilesGroup" />
+      <ComponentRef Id="StartMenuShortcuts" />
+      <ComponentRef Id="DesktopShortcutComponent" />
+    </Feature>
+
+    <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtf)" />
+
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Launch HelixGram Desktop" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
+
+    <CustomAction Id="LaunchApplication"
+                  FileRef="HelixGramExe"
+                  ExeCommand=""
+                  Execute="immediate"
+                  Impersonate="yes"
+                  Return="asyncNoWait" />
+
+    <UI>
+      <Publish Dialog="ExitDialog"
+               Control="Finish"
+               Event="DoAction"
+               Value="LaunchApplication"
+               Order="999"
+               Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 and NOT Installed" />
+    </UI>
+
+  </Package>
+</Wix>
