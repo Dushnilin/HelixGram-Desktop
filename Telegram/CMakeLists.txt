@@ -3094,6 +3094,7 @@ if (WIN32)
         target_link_options(Telegram PRIVATE /SUBSYSTEM:WINDOWS,6.01)
     endif()
 
+    target_link_libraries(Telegram PRIVATE dnsapi)
     target_link_options(Telegram PRIVATE /PDBPAGESIZE:8192)
 elseif (APPLE)
     if (NOT DESKTOP_APP_USE_PACKAGED)
