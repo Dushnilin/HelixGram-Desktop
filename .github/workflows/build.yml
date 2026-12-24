@@ -226,7 +226,7 @@ jobs:
           $outDir = Join-Path $env:TBUILD "$($env:REPO_NAME)\out"
           $prevObjs = 0
           for ($pass = 1; $pass -le 4; $pass++) {
-            $mp = if ($pass -eq 1) { 2 } else { 1 }
+            $mp = if ($pass -eq 1) { 3 } elseif ($pass -eq 2) { 2 } else { 1 }
             Write-Host "=== Pass ${pass}: incremental Release build (/m:1, CL_MPCount=$mp) ==="
             & cmake --build $outDir --config Release -- /m:1 /p:PreferredToolArchitecture=x64 /p:CL_MPCount=$mp
             if ($LASTEXITCODE -eq 0) {
