@@ -331,18 +331,6 @@ VoiceConversionResult ConvertFileToOggOpus(const QString &inputPath) {
 	av_channel_layout_copy(&encCtx->ch_layout, &monoLayout);
 	encCtx->bit_rate = 32000;
 	encCtx->sample_fmt = AV_SAMPLE_FMT_FLT;
-	if (enc->sample_fmts) {
-		bool supportsFlt = false;
-		for (const AVSampleFormat *p = enc->sample_fmts; *p != AV_SAMPLE_FMT_NONE; ++p) {
-			if (*p == AV_SAMPLE_FMT_FLT) {
-				supportsFlt = true;
-				break;
-			}
-		}
-		if (!supportsFlt) {
-			encCtx->sample_fmt = enc->sample_fmts[0];
-		}
-	}
 	encCtx->time_base = { 1, 48000 };
 	outStream->time_base = encCtx->time_base;
 	if (outFmt->oformat->flags & AVFMT_GLOBALHEADER) {
@@ -350,8 +338,11 @@ VoiceConversionResult ConvertFileToOggOpus(const QString &inputPath) {
 	}
 
 	if (avcodec_open2(encCtx, enc, nullptr) < 0) {
-		res.error = Tr(u"Failed to open Opus encoder"_q, u"Не удалось открыть энкодер Opus"_q);
-		return res;
+		encCtx->sample_fmt = AV_SAMPLE_FMT_S16;
+		if (avcodec_open2(encCtx, enc, nullptr) < 0) {
+			res.error = Tr(u"Failed to open Opus encoder"_q, u"Не удалось открыть энкодер Opus"_q);
+			return res;
+		}
 	}
 	if (avcodec_parameters_from_context(outStream->codecpar, encCtx) < 0) {
 		res.error = u"Failed to copy Opus stream params"_q;

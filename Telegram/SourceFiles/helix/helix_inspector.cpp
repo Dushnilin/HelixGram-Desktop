@@ -392,7 +392,7 @@ void ExportStickerSetToZip(
 	state->shortName = shortName;
 	state->title = title;
 
-	for (const auto doc : state->docs) {
+	for (const auto &doc : state->docs) {
 		auto view = doc->createMediaView();
 		view->automaticLoad(Data::FileOriginStickerSet(0, 0), nullptr);
 		state->mediaViews.push_back(std::move(view));
