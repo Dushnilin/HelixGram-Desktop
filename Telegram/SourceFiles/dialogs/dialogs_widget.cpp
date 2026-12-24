@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "dialogs/dialogs_widget.h"
 
+#include "helix/helix_privacy.h"
 #include "helix/helix_updater.h"
 #include "helix/helix_vault.h"
 #include "helix/helix_version.h"
@@ -519,6 +520,14 @@ Widget::Widget(
 			checkUpdateStatus();
 		}, lifetime());
 	}
+
+	Helix::Privacy::BlurChanges(
+	) | rpl::on_next([=] {
+		update();
+		if (_inner) {
+			_inner->update();
+		}
+	}, lifetime());
 
 	_cancelSearch->setClickedCallback([=] {
 		cancelSearch({ .jumpBackToSearchedChat = true });

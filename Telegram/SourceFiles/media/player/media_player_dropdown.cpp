@@ -43,7 +43,7 @@ constexpr auto kSpeedBoostSettle = crl::time(120);
 }
 
 constexpr auto kSpeedStickedValues
-	= std::array<std::pair<float64, float64>, 7>{{
+	= std::array<std::pair<float64, float64>, 9>{{
 		{ 0.8, 0.05 },
 		{ 1.0, 0.05 },
 		{ 1.2, 0.05 },
@@ -51,6 +51,8 @@ constexpr auto kSpeedStickedValues
 		{ 1.7, 0.05 },
 		{ 2.0, 0.05 },
 		{ 2.2, 0.05 },
+		{ 2.5, 0.05 },
+		{ 3.0, 0.05 },
 	}};
 
 class SpeedSliderItem final : public Ui::Menu::ItemBase {
@@ -246,10 +248,22 @@ void FillSpeedMenu(
 			tr::lng_voice_speed_super_fast,
 			st.superFast,
 			st.superFastActive },
+		{
+			2.5,
+			tr::lng_voice_speed_super_fast,
+			st.superFast,
+			st.superFastActive },
+		{
+			3.0,
+			tr::lng_voice_speed_super_fast,
+			st.superFast,
+			st.superFastActive },
 	};
 	for (const auto &point : points) {
 		const auto speed = point.speed;
-		const auto text = point.text(tr::now);
+		const auto text = (speed > 2.01)
+			? QString(u"%1x"_q).arg(speed, 0, 'f', 1)
+			: point.text(tr::now);
 		const auto icon = &point.icon;
 		const auto iconActive = &point.iconActive;
 		auto action = base::make_unique_q<Ui::Menu::Action>(

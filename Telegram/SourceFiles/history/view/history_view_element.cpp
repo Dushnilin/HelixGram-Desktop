@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "history/view/history_view_element.h"
 
+#include "helix/helix_privacy.h"
+
 #include "api/api_read_metrics.h"
 #include "api/api_transcribes.h"
 #include "apiwrap.h"
@@ -1655,7 +1657,8 @@ bool Element::isHiddenByGroup() const {
 }
 
 bool Element::isHidden() const {
-	return isHiddenByGroup();
+	return isHiddenByGroup()
+		|| Helix::Privacy::ShouldHideAdMessage(data());
 }
 
 void Element::overrideMedia(std::unique_ptr<Media> media) {

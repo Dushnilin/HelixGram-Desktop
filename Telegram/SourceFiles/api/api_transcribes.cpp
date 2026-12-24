@@ -7,6 +7,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "api/api_transcribes.h"
 
+#include "helix/helix_config.h"
+#include "helix/helix_voice_media.h"
+
 #include "api/api_text_entities.h"
 #include "apiwrap.h"
 #include "data/data_channel.h"
@@ -255,6 +258,37 @@ void Transcribes::load(not_null<HistoryItem*> item) {
 		}
 	};
 	const auto id = item->fullId();
+	if (Helix::Config::WhisperTranscribeEnabled()
+		&& !Helix::Config::WhisperApiKey().isEmpty()) {
+		const auto document = ItemDocument(item);
+		auto &entry = _map.emplace(id).first->second;
+		entry.requestId = 0;
+		entry.shown = true;
+		entry.failed = false;
+		entry.pending = true;
+		entry.round = document && document->isVideoMessage();
+		_session->data().requestItemResize(item);
+
+		Helix::TranscribeWithWhisper(
+			item,
+			crl::guard(_session, [=](QString text, QString error) {
+				auto &e = _map[id];
+				e.requestId = 0;
+				e.pending = false;
+				if (!error.isEmpty() || text.isEmpty()) {
+					e.failed = true;
+					e.result = error;
+				} else {
+					e.failed = false;
+					e.result = text;
+				}
+				if (const auto msg = _session->data().message(id)) {
+					toggleRound(msg, e);
+					_session->data().requestItemResize(msg);
+				}
+			}));
+		return;
+	}
 	const auto requestId = _api.request(MTPmessages_TranscribeAudio(
 		item->history()->peer->input(),
 		MTP_int(item->id)

@@ -10,9 +10,11 @@
 #include "helix/helix_config.h"
 #include "helix/helix_history_store.h"
 #include "helix/helix_version.h"
+#include "helix/helix_zip_reader.h"
 #include "helix/helix_zip_writer.h"
 #include "history/history.h"
 #include "history/history_item.h"
+#include "history/view/history_view_element.h"
 #include "main/main_session.h"
 #include "settings/settings_common.h"
 #include "ui/layers/generic_box.h"
@@ -348,6 +350,18 @@ void ShowArchiveBox(
 			box, Tr(u"Merge local deleted & edited history"_q, u"Добавить локальную историю удалённых и правок"_q),
 			Config::ArchiveIncludeDeleted()));
 
+		const auto incKey = QString(u"%1_%2"_q).arg(peer->id.value).arg(topicRootId.bare);
+		const auto lastExportedId = Config::ArchiveLastMsgId(incKey);
+		Ui::Checkbox *incrementalCheck = nullptr;
+		if (!isSelection && lastExportedId > 0) {
+			incrementalCheck = box->addRow(object_ptr<Ui::Checkbox>(
+				box,
+				Tr(
+					u"Incremental: only new messages since #%1"_q,
+					u"Инкрементально: только новые после #%1"_q).arg(lastExportedId),
+				true));
+		}
+
 		const auto limitOptions = std::vector<int>{ 500, 2000, 10000, 0 };
 		const auto limitIdx = box->lifetime().make_state<int>(1); // default 2000
 		if (!isSelection) {
@@ -398,6 +412,7 @@ void ShowArchiveBox(
 			bool wantMd = true;
 			bool wantMedia = true;
 			bool wantDeleted = true;
+			qint64 minMsgIdExclusive = 0;
 			int maxMessages = 2000;
 			qint64 maxMediaBytes = 50LL * 1024 * 1024;
 			std::unique_ptr<base::Timer> delayTimer;
@@ -483,6 +498,12 @@ void ShowArchiveBox(
 			}
 			state->running = false;
 			if (ok) {
+				if (!isSelection && !ordered.empty()) {
+					const auto newestId = ordered.back().id;
+					if (newestId > Config::ArchiveLastMsgId(incKey)) {
+						Config::Instance().setArchiveLastMsgId(incKey, newestId);
+					}
+				}
 				statusLabel->setText(Tr(
 					u"Done! Saved %1 messages to %2"_q,
 					u"Готово! Сохранено %1 сообщений в %2"_q)
@@ -514,6 +535,7 @@ void ShowArchiveBox(
 				}
 				MsgId minId = offsetId;
 				int batchCount = 0;
+				bool hitIncrementalFloor = false;
 
 				auto processBatch = [&](
 						const MTPVector<MTPMessage> &messages,
@@ -527,6 +549,11 @@ void ShowArchiveBox(
 								m, MessageFlags(), NewMessageType::Existing)) {
 							if (minId == 0 || item->id < minId) {
 								minId = item->id;
+							}
+							if (state->minMsgIdExclusive > 0
+								&& item->id.bare <= state->minMsgIdExclusive) {
+								hitIncrementalFloor = true;
+								continue;
 							}
 							state->collected.insert(
 								item->id.bare,
@@ -546,7 +573,7 @@ void ShowArchiveBox(
 
 				const auto reachedLimit = (state->maxMessages > 0
 					&& state->collected.size() >= state->maxMessages);
-				if (batchCount == 0 || minId == offsetId || minId <= 1 || reachedLimit) {
+				if (batchCount == 0 || minId == offsetId || minId <= 1 || reachedLimit || hitIncrementalFloor) {
 					finalizeZip();
 					return;
 				}
@@ -622,6 +649,9 @@ void ShowArchiveBox(
 			state->wantMd = mdCheck->checked();
 			state->wantMedia = mediaCheck->checked();
 			state->wantDeleted = deletedCheck->checked();
+			state->minMsgIdExclusive = (incrementalCheck && incrementalCheck->checked())
+				? lastExportedId
+				: 0;
 			state->maxMessages = isSelection ? 0 : limitOptions[*limitIdx];
 			const auto mb = Config::ArchiveMaxFileMb();
 			state->maxMediaBytes = (mb > 0) ? (qint64(mb) * 1024 * 1024) : 0;
@@ -644,6 +674,382 @@ void ShowArchiveBox(
 			box->closeBox();
 		});
 	}));
+}
+
+namespace {
+
+void OpenArchiveRecordsViewer(
+		not_null<Window::SessionController*> controller,
+		const QString &zipPath,
+		const QString &password,
+		const ZipReader &reader) {
+	QByteArray jsonBytes;
+	QString err;
+	const bool hasJson = reader.extractEntry(u"messages.json"_q, password, jsonBytes, err);
+
+	struct ViewerMsg {
+		qint64 id = 0;
+		QString date;
+		QString sender;
+		QString text;
+		bool deleted = false;
+	};
+	auto messages = std::make_shared<std::vector<ViewerMsg>>();
+	QString chatTitle = QFileInfo(zipPath).fileName();
+
+	if (hasJson) {
+		const auto doc = QJsonDocument::fromJson(jsonBytes);
+		if (doc.isObject()) {
+			const auto root = doc.object();
+			if (!root.value(u"chat_title"_q).toString().isEmpty()) {
+				chatTitle = root.value(u"chat_title"_q).toString();
+			}
+			for (const auto &v : root.value(u"messages"_q).toArray()) {
+				const auto mo = v.toObject();
+				ViewerMsg vm;
+				vm.id = static_cast<qint64>(mo.value(u"id"_q).toDouble(0));
+				vm.date = mo.value(u"date"_q).toString();
+				vm.sender = mo.value(u"sender"_q).toString();
+				vm.text = mo.value(u"text"_q).toString();
+				vm.deleted = mo.value(u"deleted_locally"_q).toBool(false);
+				messages->push_back(std::move(vm));
+			}
+		}
+	}
+
+	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+		box->setWidth(st::boxWideWidth);
+		box->setTitle(rpl::single(Tr(u"Archive Viewer: "_q, u"Просмотр архива: "_q) + chatTitle));
+
+		const auto content = box->verticalLayout();
+		box->addRow(object_ptr<Ui::FlatLabel>(
+			content,
+			rpl::single(Tr(
+				u"%1 messages • %2 files inside ZIP"_q,
+				u"%1 сообщений • %2 файлов в ZIP"_q)
+				.arg(messages->size())
+				.arg(reader.entries().size())),
+			st::boxDividerLabel));
+
+		const auto searchField = box->addRow(object_ptr<Ui::InputField>(
+			content,
+			st::defaultInputField,
+			rpl::single(Tr(u"Search inside archive..."_q, u"Поиск по архиву..."_q)),
+			QString()));
+
+		const auto listWrap = content->add(object_ptr<Ui::VerticalLayout>(content));
+		const auto rebuild = [=] {
+			while (listWrap->count() > 0) {
+				delete listWrap->widgetAt(0);
+			}
+			const auto q = searchField->getLastText().trimmed();
+			int shown = 0;
+			for (auto it = messages->rbegin(); it != messages->rend() && shown < 120; ++it) {
+				const auto &m = *it;
+				if (!q.isEmpty()
+					&& !m.text.contains(q, Qt::CaseInsensitive)
+					&& !m.sender.contains(q, Qt::CaseInsensitive)) {
+					continue;
+				}
+				++shown;
+				const auto hdr = QString(u"%1 • %2 (#%3)%4"_q)
+					.arg(m.sender, m.date.left(16), QString::number(m.id),
+						m.deleted ? u" [DELETED]"_q : QString());
+				const auto body = m.text.size() > 320 ? (m.text.left(320) + u"…"_q) : m.text;
+				const auto lbl = listWrap->add(
+					object_ptr<Ui::FlatLabel>(
+						listWrap,
+						rpl::single(hdr + u"\n"_q + body),
+						st::boxLabel),
+					style::margins(
+						st::boxRowPadding.left(),
+						st::defaultVerticalListSkip,
+						st::boxRowPadding.right(),
+						st::defaultVerticalListSkip));
+				lbl->setSelectable(true);
+				Ui::AddDivider(listWrap);
+			}
+			if (shown == 0) {
+				listWrap->add(
+					object_ptr<Ui::FlatLabel>(
+						listWrap,
+						rpl::single(Tr(u"No matching messages in archive."_q, u"Совпадений в архиве не найдено."_q)),
+						st::boxDividerLabel),
+					st::boxRowPadding);
+			}
+		};
+		searchField->changes() | rpl::on_next(rebuild, searchField->lifetime());
+		rebuild();
+
+		box->addLeftButton(
+			rpl::single(Tr(u"Open HTML in Browser"_q, u"Открыть HTML в браузере"_q)),
+			[=] {
+				const auto tmpRoot = QDir(QDir::tempPath()).filePath(
+					u"helix_archive_view_"_q + QString::number(QDateTime::currentMSecsSinceEpoch()));
+				ZipReader r;
+				QString e;
+				if (r.open(zipPath) && r.extractAllToDir(tmpRoot, password, e)) {
+					const auto htmlPath = QDir(tmpRoot).filePath(u"index.html"_q);
+					if (QFileInfo::exists(htmlPath)) {
+						QDesktopServices::openUrl(QUrl::fromLocalFile(htmlPath));
+					} else {
+						QDesktopServices::openUrl(QUrl::fromLocalFile(tmpRoot));
+					}
+				} else {
+					controller->showToast(Tr(u"Extract failed: "_q, u"Ошибка распаковки: "_q) + e);
+				}
+			});
+		box->addButton(rpl::single(Tr(u"Close"_q, u"Закрыть"_q)), [=] {
+			box->closeBox();
+		});
+	}));
+}
+
+} // namespace
+
+void ShowArchiveViewerBox(
+		not_null<Window::SessionController*> controller,
+		const QString &initialZipPath) {
+	QString zipPath = initialZipPath;
+	if (zipPath.isEmpty()) {
+		const auto dl = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+		zipPath = QFileDialog::getOpenFileName(
+			nullptr,
+			Tr(u"Open HelixArchive ZIP"_q, u"Открыть архив HelixArchive (ZIP)"_q),
+			dl.isEmpty() ? Config::DataDir() : dl,
+			u"ZIP Archive (*.zip)"_q);
+		if (zipPath.isEmpty()) {
+			return;
+		}
+	}
+
+	ZipReader reader;
+	if (!reader.open(zipPath)) {
+		controller->showToast(Tr(u"Cannot read ZIP archive"_q, u"Не удалось прочитать ZIP-архив"_q));
+		return;
+	}
+
+	if (!reader.isEncrypted()) {
+		OpenArchiveRecordsViewer(controller, zipPath, QString(), reader);
+		return;
+	}
+
+	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+		box->setWidth(st::boxWidth);
+		box->setTitle(rpl::single(Tr(
+			u"Encrypted Archive Password"_q,
+			u"Пароль зашифрованного архива"_q)));
+		const auto pwdField = box->addRow(object_ptr<Ui::InputField>(
+			box,
+			st::defaultInputField,
+			rpl::single(Tr(u"Enter AES-256 ZIP password"_q, u"Введите пароль AES-256 архива"_q)),
+			QString()));
+		box->addButton(rpl::single(Tr(u"Unlock"_q, u"Открыть"_q)), [=] {
+			const auto pwd = pwdField->getLastText();
+			ZipReader r;
+			if (!r.open(zipPath)) {
+				controller->showToast(Tr(u"Cannot open ZIP"_q, u"Ошибка открытия ZIP"_q));
+				return;
+			}
+			QByteArray test;
+			QString err;
+			const auto firstEntry = r.entries().front().name;
+			if (!r.extractEntry(firstEntry, pwd, test, err)) {
+				controller->showToast(Tr(u"Wrong password: "_q, u"Неверный пароль: "_q) + err);
+				return;
+			}
+			box->closeBox();
+			OpenArchiveRecordsViewer(controller, zipPath, pwd, r);
+		});
+		box->addButton(rpl::single(Tr(u"Cancel"_q, u"Отмена"_q)), [=] {
+			box->closeBox();
+		});
+	}));
+}
+
+void ShowArchiveSchedulesBox(
+		not_null<Window::SessionController*> controller,
+		PeerData *preselectPeer) {
+	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+		box->setWidth(st::boxWideWidth);
+		box->setTitle(rpl::single(Tr(
+			u"Scheduled Auto-Archives"_q,
+			u"Авто-архивация по расписанию"_q)));
+
+		const auto content = box->verticalLayout();
+		const auto daysOpts = std::vector<int>{ 1, 3, 7, 30 };
+		const auto daysIdx = box->lifetime().make_state<int>(2); // 7 days
+
+		if (preselectPeer) {
+			Ui::AddSubsectionTitle(content, rpl::single(
+				Tr(u"Schedule for: "_q, u"Запланировать для: "_q) + preselectPeer->name()));
+			const auto periodLabels = box->lifetime().make_state<rpl::event_stream<QString>>();
+			const auto periodStr = [](int d) {
+				if (d == 1) return Tr(u"Daily"_q, u"Ежедневно"_q);
+				if (d == 3) return Tr(u"Every 3 days"_q, u"Каждые 3 дня"_q);
+				if (d == 7) return Tr(u"Weekly"_q, u"Раз в неделю"_q);
+				return Tr(u"Monthly"_q, u"Раз в месяц"_q);
+			};
+			Settings::AddButtonWithLabel(
+				content,
+				rpl::single(Tr(u"Interval"_q, u"Периодичность"_q)),
+				periodLabels->events_starting_with(periodStr(daysOpts[*daysIdx])),
+				st::settingsButtonNoIcon
+			)->setClickedCallback([=] {
+				*daysIdx = (*daysIdx + 1) % static_cast<int>(daysOpts.size());
+				periodLabels->fire(periodStr(daysOpts[*daysIdx]));
+			});
+			const auto incCb = box->addRow(object_ptr<Ui::Checkbox>(
+				content,
+				Tr(u"Incremental (new messages only)"_q, u"Инкрементально (только новые сообщения)"_q),
+				true));
+			Settings::AddButtonWithIcon(
+				content,
+				rpl::single(Tr(u"+ Add / Update schedule"_q, u"+ Добавить / Обновить расписание"_q)),
+				st::settingsButtonNoIcon
+			)->setClickedCallback([=] {
+				ArchiveSchedule sc;
+				sc.peerId = preselectPeer->id.value;
+				sc.peerTitle = preselectPeer->name();
+				sc.intervalDays = daysOpts[*daysIdx];
+				sc.incremental = incCb->checked();
+				sc.targetDir = QDir(Config::DataDir()).filePath(u"auto_archives"_q);
+				QDir().mkpath(sc.targetDir);
+				Config::Instance().update([sc](ConfigData &d) {
+					for (auto &ex : d.archiveSchedules) {
+						if (ex.peerId == sc.peerId) {
+							ex = sc;
+							return;
+						}
+					}
+					d.archiveSchedules.push_back(sc);
+				});
+				controller->showToast(Tr(u"Schedule saved"_q, u"Расписание сохранено"_q));
+				box->closeBox();
+			});
+			Ui::AddDivider(content);
+		}
+
+		Ui::AddSubsectionTitle(content, rpl::single(Tr(
+			u"Active Auto-Archive Jobs"_q,
+			u"Активные расписания авто-архивации"_q)));
+		const auto listWrap = content->add(object_ptr<Ui::VerticalLayout>(content));
+		const auto rebuild = std::make_shared<Fn<void()>>();
+		*rebuild = [=] {
+			while (listWrap->count() > 0) {
+				delete listWrap->widgetAt(0);
+			}
+			const auto jobs = Config::Instance().snapshot().archiveSchedules;
+			if (jobs.empty()) {
+				listWrap->add(
+					object_ptr<Ui::FlatLabel>(
+						listWrap,
+						rpl::single(Tr(
+							u"No scheduled chats yet. Open any chat menu → \"Schedule Auto-Archive\"."_q,
+							u"Расписаний пока нет. Откройте меню любого чата → «Авто-архив по расписанию»."_q)),
+						st::boxDividerLabel),
+					st::boxRowPadding);
+			} else {
+				for (int i = 0; i < static_cast<int>(jobs.size()); ++i) {
+					const auto &j = jobs[i];
+					const auto lastTxt = j.lastRunSec > 0
+						? QDateTime::fromSecsSinceEpoch(j.lastRunSec).toString(u"dd.MM HH:mm"_q)
+						: Tr(u"Never"_q, u"Ещё не запускался"_q);
+					const auto title = QString(u"%1 • %2d (%3)"_q)
+						.arg(j.peerTitle)
+						.arg(j.intervalDays)
+						.arg(lastTxt);
+					Settings::AddButtonWithLabel(
+						listWrap,
+						rpl::single(title),
+						rpl::single(Tr(u"Remove"_q, u"Удалить"_q)),
+						st::settingsButtonNoIcon
+					)->setClickedCallback([=] {
+						Config::Instance().update([i](ConfigData &d) {
+							if (i >= 0 && i < static_cast<int>(d.archiveSchedules.size())) {
+								d.archiveSchedules.erase(d.archiveSchedules.begin() + i);
+							}
+						});
+						(*rebuild)();
+					});
+				}
+			}
+		};
+		(*rebuild)();
+
+		box->addLeftButton(
+			rpl::single(Tr(u"Run due now"_q, u"Запустить сейчас"_q)),
+			[=] {
+				RunDueArchiveSchedules(controller);
+				controller->showToast(Tr(u"Checked scheduled archives"_q, u"Проверка расписания выполнена"_q));
+			});
+		box->addButton(rpl::single(Tr(u"Close"_q, u"Закрыть"_q)), [=] {
+			box->closeBox();
+		});
+	}));
+}
+
+void RunDueArchiveSchedules(not_null<Window::SessionController*> controller) {
+	const auto nowSec = QDateTime::currentSecsSinceEpoch();
+	const auto jobs = Config::Instance().snapshot().archiveSchedules;
+	for (const auto &job : jobs) {
+		const auto dueSec = job.lastRunSec + qint64(job.intervalDays) * 86400;
+		if (job.lastRunSec > 0 && nowSec < dueSec) {
+			continue;
+		}
+		const auto peer = controller->session().data().peerLoaded(PeerId(job.peerId));
+		const auto history = peer ? controller->session().data().historyLoaded(peer) : nullptr;
+		if (!peer || !history) {
+			continue;
+		}
+		const auto incKey = QString(u"%1_0"_q).arg(job.peerId);
+		const auto minId = job.incremental ? Config::ArchiveLastMsgId(incKey) : 0;
+
+		std::vector<ExportRecord> records;
+		qint64 newestId = minId;
+		for (const auto &block : history->blocks) {
+			for (const auto &el : block->messages) {
+				const auto item = el->data();
+				if (!item->isRegular() || item->id.bare <= minId) {
+					continue;
+				}
+				records.push_back(RecordFromItem(item, false, 0));
+				newestId = std::max<qint64>(newestId, item->id.bare);
+			}
+		}
+		if (records.empty()) {
+			continue;
+		}
+		std::sort(records.begin(), records.end(), [](const ExportRecord &a, const ExportRecord &b) {
+			return a.id < b.id;
+		});
+		const auto dirPath = job.targetDir.isEmpty()
+			? QDir(Config::DataDir()).filePath(u"auto_archives"_q)
+			: job.targetDir;
+		QDir().mkpath(dirPath);
+		const auto stamp = QDateTime::currentDateTime().toString(u"yyyyMMdd_HHmm"_q);
+		const auto zipPath = QDir(dirPath).filePath(
+			QString(u"%1_%2.zip"_q).arg(SanitizeName(peer->name()), stamp));
+		ZipWriter zip(zipPath, QString());
+		if (zip.open()) {
+			[[maybe_unused]] const auto h = zip.addEntry(u"index.html"_q, RenderHtml(peer->name(), records));
+			[[maybe_unused]] const auto j = zip.addEntry(u"messages.json"_q, RenderJson(peer->name(), peer->id.value, records));
+			[[maybe_unused]] const auto m = zip.addEntry(u"messages.md"_q, RenderMarkdown(peer->name(), records));
+			if (zip.finish()) {
+				if (newestId > minId) {
+					Config::Instance().setArchiveLastMsgId(incKey, newestId);
+				}
+				const auto pid = job.peerId;
+				Config::Instance().update([pid, nowSec](ConfigData &d) {
+					for (auto &sc : d.archiveSchedules) {
+						if (sc.peerId == pid) {
+							sc.lastRunSec = nowSec;
+						}
+					}
+				});
+			}
+		}
+	}
 }
 
 } // namespace Helix

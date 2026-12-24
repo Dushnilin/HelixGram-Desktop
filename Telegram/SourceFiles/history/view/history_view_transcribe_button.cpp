@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "history/view/history_view_transcribe_button.h"
 
+#include "helix/helix_config.h"
+
 #include "api/api_transcribes.h"
 #include "apiwrap.h"
 #include "base/unixtime.h"
@@ -335,6 +337,11 @@ bool TranscribeButton::hasLock() const {
 	if (session->premium()) {
 		return false;
 	}
+	if (!_summarize
+		&& Helix::Config::WhisperTranscribeEnabled()
+		&& !Helix::Config::WhisperApiKey().isEmpty()) {
+		return false;
+	}
 	const auto transcribes = &session->api().transcribes();
 	if (_summarize) {
 		return transcribes->summary(_item).premiumRequired;
@@ -383,7 +390,10 @@ ClickHandlerPtr TranscribeButton::link() {
 		}
 		auto &transcribes = session->api().transcribes();
 		if (session->premium()
-			|| (!summarize && transcribes.onDevice(item))) {
+			|| (!summarize && transcribes.onDevice(item))
+			|| (!summarize
+				&& Helix::Config::WhisperTranscribeEnabled()
+				&& !Helix::Config::WhisperApiKey().isEmpty())) {
 			return summarize
 				? transcribes.toggleSummary(item)
 				: transcribes.toggle(item);

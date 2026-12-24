@@ -7,6 +7,15 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "window/window_session_controller.h"
 
+#include "base/timer.h"
+#include "helix/helix_archive.h"
+#include "helix/helix_privacy.h"
+#include "helix/helix_version.h"
+#include "mainwindow.h"
+
+#include <QtGui/QKeySequence>
+#include <QtGui/QShortcut>
+
 #include "api/api_cloud_password.h"
 #include "api/api_text_entities.h"
 #include "apiwrap.h"
@@ -1822,6 +1831,23 @@ SessionController::SessionController(
 			Theme::CheckChatThemeWallPaper(this);
 		});
 		Media::Stories::SetupStoryPostToasts(this);
+
+		// HelixGram global Ctrl+Shift+B Privacy Blur shortcut.
+		const auto blurShortcut = new QShortcut(
+			QKeySequence(u"Ctrl+Shift+B"_q),
+			widget().get());
+		QObject::connect(blurShortcut, &QShortcut::activated, [this] {
+			Helix::Privacy::ToggleBlur();
+			showToast(Helix::Privacy::IsBlurActive()
+				? Helix::Tr(u"Privacy Blur ON"_q, u"Режим метро (блюр) ВКЛ"_q)
+				: Helix::Tr(u"Privacy Blur OFF"_q, u"Режим метро (блюр) ВЫКЛ"_q));
+		});
+
+		// HelixGram periodic auto-archive schedule checker (every 30 min).
+		const auto archiveTimer = _lifetime.make_state<base::Timer>([this] {
+			Helix::RunDueArchiveSchedules(this);
+		});
+		archiveTimer->callEach(30 * 60 * 1000);
 	}
 	style::PaletteChanged(
 	) | rpl::on_next([=] {

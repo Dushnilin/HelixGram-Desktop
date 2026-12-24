@@ -7,6 +7,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "boxes/sticker_set_box.h"
 
+#include "helix/helix_inspector.h"
+#include "helix/helix_version.h"
+
 #include "api/api_common.h"
 #include "api/api_stickers_creator.h"
 #include "api/api_toggling_media.h"
@@ -478,6 +481,14 @@ public:
 		return (index >= 0 && index < int(_elements.size()))
 			? _elements[index].document.get()
 			: nullptr;
+	}
+	[[nodiscard]] std::vector<not_null<DocumentData*>> allDocuments() const {
+		std::vector<not_null<DocumentData*>> out;
+		out.reserve(_elements.size());
+		for (const auto &el : _elements) {
+			out.push_back(el.document);
+		}
+		return out;
 	}
 
 	void install();
@@ -1091,6 +1102,20 @@ void StickerSetBox::updateButtons() {
 					tr::lng_context_copy_link(tr::now),
 					copyLink,
 					&st::menuIconCopy);
+				raw->addAction(
+					Helix::Tr(
+						u"Export Pack to ZIP"_q,
+						u"Экспорт пака в ZIP"_q),
+					[=] {
+						if (const auto window = _show->resolveWindow()) {
+							Helix::ExportStickerSetToZip(
+								window,
+								_inner->shortName(),
+								_inner->shortName(),
+								_inner->allDocuments());
+						}
+					},
+					&st::menuIconExport);
 				if (fillSetCreatorMenu) {
 					fillSetCreatorMenu(raw);
 				}

@@ -4,6 +4,8 @@
 #include "data/data_peer.h"
 #include "data/data_session.h"
 #include "helix/helix_config.h"
+#include "helix/helix_privacy.h"
+#include "helix/helix_qol.h"
 #include "helix/helix_version.h"
 #include "history/history.h"
 #include "history/history_item.h"
@@ -224,6 +226,12 @@ void HistoryStore::clearAll() {
 }
 
 void ShowDeletedFeedBox(not_null<Window::SessionController*> controller) {
+	if (Privacy::IsDuressActive()) {
+		controller->showToast(Tr(
+			u"No deleted or edited messages recorded yet."_q,
+			u"Удалённых или изменённых сообщений пока не зафиксировано."_q));
+		return;
+	}
 	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
 		box->setWidth(st::boxWideWidth);
 		box->setTitle(rpl::single(Tr(
@@ -275,13 +283,22 @@ void ShowDeletedFeedBox(not_null<Window::SessionController*> controller) {
 					: Tr(u"[EDITED]"_q, u"[ИЗМЕНЕНО]"_q);
 				const auto header = QString(u"%1 %2 — %3 (%4)"_q)
 					.arg(badge, ev.peerTitle, ev.senderName, FormatEventTime(ev.eventDate));
-				const auto body = ev.text.size() > 280
-					? (ev.text.left(280) + u"…"_q)
-					: ev.text;
+				TextWithEntities richBody;
+				richBody.append(header + u"\n"_q);
+				if (ev.kind == HistoryEvent::Kind::Edited && Config::EnableEditDiff()) {
+					if (const auto live = controller->session().data().message(
+							FullMsgId(PeerId(ev.peerId), MsgId(ev.msgId)))) {
+						richBody.append(BuildWordDiff(ev.text, live->originalText().text));
+					} else {
+						richBody.append(ev.text.size() > 280 ? (ev.text.left(280) + u"…"_q) : ev.text);
+					}
+				} else {
+					richBody.append(ev.text.size() > 280 ? (ev.text.left(280) + u"…"_q) : ev.text);
+				}
 				const auto row = listContainer->add(
 					object_ptr<Ui::FlatLabel>(
 						listContainer,
-						rpl::single(header + u"\n"_q + body),
+						rpl::single(richBody),
 						st::boxLabel),
 					style::margins(
 						st::boxRowPadding.left(),

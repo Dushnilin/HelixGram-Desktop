@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "menu/menu_mark_as_read.h"
 
+#include "helix/helix_config.h"
+
 #include "core/application.h"
 #include "core/core_settings.h"
 #include "data/data_folder.h"
@@ -149,7 +151,10 @@ void AddAllChatsAction(
 				MarkAsReadChatList(folder->chatsList(), muted);
 			}
 		};
-		if (unreadState.messages <= kMaxUnreadWithoutConfirmation) {
+		const auto limit = Helix::Config::GuardConfirmMarkAllRead()
+			? 0
+			: kMaxUnreadWithoutConfirmation;
+		if (unreadState.messages <= limit && unreadState.marks <= limit) {
 			markAll();
 			return;
 		}
@@ -213,7 +218,10 @@ void AddChatListAction(
 	}
 
 	auto callback = [=] {
-		if (unreadState.messages > kMaxUnreadWithoutConfirmation) {
+		const auto limit = Helix::Config::GuardConfirmMarkAllRead()
+			? 0
+			: kMaxUnreadWithoutConfirmation;
+		if (unreadState.messages > limit || unreadState.marks > limit) {
 			auto boxCallback = [=](Fn<void()> &&close) {
 				MarkAsReadChatList(list());
 				close();

@@ -7,6 +7,11 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "window/window_filters_menu.h"
 
+#include "helix/helix_ai.h"
+#include "helix/helix_config.h"
+#include "helix/helix_privacy.h"
+#include "helix/helix_version.h"
+
 #include "api/api_chat_filters.h"
 #include "apiwrap.h"
 #include "base/event_filter.h"
@@ -393,6 +398,12 @@ void FiltersMenu::refresh() {
 	const auto withIcons = (tabsMode() != Mode::TextOnly);
 	_titleIconsLifetime.destroy();
 	for (const auto &filter : filters->list()) {
+		if (Helix::Privacy::IsFolderHiddenByDuress(filter.id())) {
+			if (currentFilter == filter.id()) {
+				_session->setActiveChatsFilter(FilterId(0));
+			}
+			continue;
+		}
 		const auto nextIsLocked = (now.size() >= premiumFrom);
 		if (nextIsLocked && (currentFilter == filter.id())) {
 			_session->setActiveChatsFilter(FilterId(0));
@@ -786,6 +797,23 @@ void FiltersMenu::showMenu(QPoint position, FilterId id) {
 			tr::lng_filters_context_edit(tr::now),
 			crl::guard(&_outer, [=] { EditExistingFilter(_session, id); }),
 			&st::menuIconEdit);
+
+		if (Helix::Config::AiFolderDigestEnabled()) {
+			const auto &list = _session->session().data().chatsFilters().list();
+			QString title;
+			for (const auto &f : list) {
+				if (f.id() == id) {
+					title = f.title().text.text;
+					break;
+				}
+			}
+			addAction(
+				Helix::Tr(u"AI Folder Digest"_q, u"AI-дайджест папки"_q),
+				crl::guard(&_outer, [=] {
+					Helix::ShowFolderDigestBox(_session, id, title);
+				}),
+				&st::menuIconTranslate);
+		}
 
 		auto filteredChats = [=] {
 			return _session->session().data().chatsFilters().chatsList(id);

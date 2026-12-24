@@ -7,7 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "data/data_stories.h"
 
-#include "helix/helix_config.h"
+#include "helix/helix_ghost.h"
 
 #include "apiwrap.h"
 #include "base/const_string.h"
@@ -1442,6 +1442,10 @@ void Stories::sendMarkAsReadRequest(
 		not_null<PeerData*> peer,
 		StoryId tillId) {
 	const auto peerId = peer->id;
+	if (Helix::Ghost::ShouldBlockStories(peerId)) {
+		checkQuitPreventFinished();
+		return;
+	}
 	_markReadRequests.emplace(peerId);
 	const auto finish = [=] {
 		_markReadRequests.remove(peerId);
@@ -1470,13 +1474,12 @@ void Stories::checkQuitPreventFinished() {
 
 void Stories::sendMarkAsReadRequests() {
 	_markReadTimer.cancel();
-	if (Helix::Config::GhostStoryViews()) {
-		_markReadPending.clear();
-		checkQuitPreventFinished();
-		return;
-	}
 	for (auto i = begin(_markReadPending); i != end(_markReadPending);) {
 		const auto peerId = *i;
+		if (Helix::Ghost::ShouldBlockStories(peerId)) {
+			i = _markReadPending.erase(i);
+			continue;
+		}
 		if (_markReadRequests.contains(peerId)) {
 			++i;
 			continue;
@@ -1487,15 +1490,11 @@ void Stories::sendMarkAsReadRequests() {
 		}
 		i = _markReadPending.erase(i);
 	}
+	checkQuitPreventFinished();
 }
 
 void Stories::sendIncrementViewsRequests() {
 	if (_incrementViewsPending.empty()) {
-		return;
-	}
-	if (Helix::Config::GhostStoryViews()) {
-		_incrementViewsPending.clear();
-		checkQuitPreventFinished();
 		return;
 	}
 	struct Prepared {
@@ -1503,7 +1502,12 @@ void Stories::sendIncrementViewsRequests() {
 		QVector<MTPint> ids;
 	};
 	auto prepared = std::vector<Prepared>();
+	auto blockedPeers = std::vector<PeerId>();
 	for (const auto &[peer, ids] : _incrementViewsPending) {
+		if (Helix::Ghost::ShouldBlockStories(peer)) {
+			blockedPeers.push_back(peer);
+			continue;
+		}
 		if (_incrementViewsRequests.contains(peer)) {
 			continue;
 		}
@@ -1511,6 +1515,13 @@ void Stories::sendIncrementViewsRequests() {
 		for (const auto &id : ids) {
 			prepared.back().ids.push_back(MTP_int(id));
 		}
+	}
+	for (const auto peer : blockedPeers) {
+		_incrementViewsPending.remove(peer);
+	}
+	if (prepared.empty()) {
+		checkQuitPreventFinished();
+		return;
 	}
 
 	const auto api = &_owner->session().api();

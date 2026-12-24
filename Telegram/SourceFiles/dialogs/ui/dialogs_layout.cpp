@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "dialogs/ui/dialogs_layout.h"
 
+#include "helix/helix_privacy.h"
+
 #include "base/options.h"
 #include "core/ui_integration.h"
 #include "data/stickers/data_custom_emoji.h"
@@ -1043,6 +1045,48 @@ void PaintRow(
 			p.drawImage(left, context.st->tagTop, *tag);
 			left += st::dialogRowFilterTagSkip
 				+ (tag->width() / style::DevicePixelRatio());
+		}
+	}
+
+	if (Helix::Privacy::IsBlurActive()) {
+		auto hq = PainterHighQualityEnabler(p);
+		const auto maskColor = context.active
+			? st::dialogsNameFgActive->c
+			: st::dialogsTextFgService->c;
+		auto fill = maskColor;
+		fill.setAlpha(context.active ? 195 : 225);
+		p.setPen(Qt::NoPen);
+		p.setBrush(fill);
+		// Mask avatar circle.
+		const auto photoSize = context.st->photoSize;
+		p.drawEllipse(
+			context.st->padding.left(),
+			context.st->padding.top(),
+			photoSize,
+			photoSize);
+		if (!context.narrow) {
+			// Mask chat title bar.
+			const auto titleW = std::min(
+				std::max(60, rectForName.width() - 12),
+				170);
+			p.drawRoundedRect(
+				QRectF(
+					nameleft,
+					context.st->nameTop + 2,
+					titleW,
+					st::semiboldFont->height - 4),
+				5.,
+				5.);
+			// Mask message preview bar (leave room on right for unread badge).
+			const auto previewW = std::max(40, namewidth - 56);
+			p.drawRoundedRect(
+				QRectF(
+					nameleft,
+					texttop + 2,
+					previewW,
+					st::dialogsTextFont->height - 4),
+				5.,
+				5.);
 		}
 	}
 	if (swipeTranslation) {

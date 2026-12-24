@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "data/data_story.h"
 
+#include "helix/helix_config.h"
+
 #include "api/api_text_entities.h"
 #include "base/unixtime.h"
 #include "data/data_changes.h"
@@ -487,6 +489,9 @@ auto Story::privacyDisallowed() const
 }
 
 bool Story::forbidsForward() const {
+	if (Helix::Config::AllowSaveRestricted()) {
+		return false;
+	}
 	return _noForwards;
 }
 
@@ -499,10 +504,16 @@ bool Story::out() const {
 }
 
 bool Story::canDownloadIfPremium() const {
+	if (Helix::Config::AllowSaveRestricted()) {
+		return true;
+	}
 	return !forbidsForward() || _peer->isSelf();
 }
 
 bool Story::canDownloadChecked() const {
+	if (Helix::Config::AllowSaveRestricted()) {
+		return true;
+	}
 	return _peer->isSelf()
 		|| (canDownloadIfPremium() && _peer->session().premium());
 }

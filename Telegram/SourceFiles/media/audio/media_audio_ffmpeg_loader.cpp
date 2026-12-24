@@ -7,6 +7,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "media/audio/media_audio_ffmpeg_loader.h"
 
+#include "helix/helix_config.h"
+
+#include <cmath>
+
 #include "base/bytes.h"
 #include "core/file_location.h"
 #include "ffmpeg/ffmpeg_utility.h"
@@ -635,6 +639,32 @@ auto AbstractAudioFFMpegLoader::readOrBufferForFilter(
 	not_null<AVFrame*> frame,
 	int64 samplesOverride)
 -> ReadResult {
+	if (Helix::Config::SkipSilenceEnabled()
+		&& samplesOverride > 0
+		&& frame->format == AV_SAMPLE_FMT_S16
+		&& frame->extended_data
+		&& frame->extended_data[0]) {
+		const auto channels = std::max(1, frame->ch_layout.nb_channels);
+		const auto total = samplesOverride * channels;
+		const auto samples = reinterpret_cast<const int16_t*>(
+			frame->extended_data[0]);
+		double sumSq = 0.;
+		for (int64 i = 0; i < total; ++i) {
+			const auto v = static_cast<double>(samples[i]);
+			sumSq += v * v;
+		}
+		const auto rms = std::sqrt(sumSq / static_cast<double>(total));
+		thread_local int silentStreak = 0;
+		if (rms < 420.0) {
+			++silentStreak;
+			if (silentStreak > 4) {
+				return ReadError::Retry;
+			}
+		} else {
+			silentStreak = 0;
+		}
+	}
+
 	enqueueNormalFrame(frame, samplesOverride);
 
 	const auto was = frame->nb_samples;

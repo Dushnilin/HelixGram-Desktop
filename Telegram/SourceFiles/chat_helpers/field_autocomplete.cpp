@@ -7,6 +7,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "chat_helpers/field_autocomplete.h"
 
+#include "helix/helix_config.h"
+#include "helix/helix_qol.h"
+
 #include "api/api_chat_participants.h"
 #include "api/api_common.h"
 #include "apiwrap.h"
@@ -799,6 +802,30 @@ void FieldAutocomplete::updateFiltered(bool resetScroll) {
 			}
 			if (!brows.empty()) {
 				brows.insert(begin(brows), { .user = self }); // Edit.
+			}
+		}
+		// HelixGram local Quick Reply Snippets (/cmd without Premium/Business).
+		if (!hasUsername) {
+			const auto quickReplies = Helix::Config::Instance().snapshot().quickReplies;
+			if (!quickReplies.empty()) {
+				const auto self = _session->user();
+				for (const auto &qr : quickReplies) {
+					if (!listAllSuggestions
+						&& !qr.command.startsWith(_filter, Qt::CaseInsensitive)) {
+						continue;
+					}
+					auto desc = qr.text;
+					desc.replace('\n', ' ');
+					if (desc.size() > 64) {
+						desc = desc.left(64) + u"…"_q;
+					}
+					brows.push_back({
+						.user = self,
+						.command = qr.command,
+						.description = u"[Snippet] "_q + desc,
+						.userpic = self->activeUserpicView(),
+					});
+				}
 			}
 		}
 	}
@@ -2068,6 +2095,17 @@ void InitFieldAutocomplete(
 		using Method = FieldAutocompleteChooseMethod;
 		const auto byTab = (data.method == Method::ByTab);
 		const auto shortcut = data.user->isSelf();
+
+		if (shortcut && data.command.size() > 1) {
+			const auto expanded = Helix::ResolveQuickReplyCommand(
+				data.command,
+				peer,
+				peer->session().user());
+			if (!expanded.isEmpty()) {
+				field->insertTag(expanded);
+				return;
+			}
+		}
 
 		// Send bot command at once, if it was not inserted by pressing Tab.
 		if (byTab && data.command.size() > 1) {

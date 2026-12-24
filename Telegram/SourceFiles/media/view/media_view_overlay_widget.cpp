@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "media/view/media_view_overlay_widget.h"
 
+#include "helix/helix_inspector.h"
+
 #include "api/api_attached_stickers.h"
 #include "api/api_peer_photo.h"
 #include "api/api_polls.h"
@@ -1345,6 +1347,9 @@ void OverlayWidget::refreshTtlBadge(TimeId destroyAt) {
 	if (!item) {
 		_ttlBadge = nullptr;
 		return;
+	}
+	if (_message) {
+		Helix::AutoSaveTtlItemIfEnabled(_message);
 	}
 	if (singleView) {
 		_ttlBadge = Ui::MakeTtlOnceBadge(_body);

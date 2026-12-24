@@ -4,6 +4,7 @@
 #include "data/data_peer.h"
 #include "data/data_session.h"
 #include "helix/helix_config.h"
+#include "helix/helix_privacy.h"
 #include "helix/helix_version.h"
 #include "main/main_session.h"
 #include "settings/settings_common.h"
@@ -23,6 +24,9 @@ namespace Helix {
 bool TryHandleSearchVaultPin(
 		not_null<Window::SessionController*> controller,
 		const QString &query) {
+	if (Privacy::IsDuressActive()) {
+		return false;
+	}
 	const auto pin = Config::HiddenVaultPin();
 	if (pin.isEmpty()) {
 		return false;
@@ -35,6 +39,9 @@ bool TryHandleSearchVaultPin(
 }
 
 void ShowVaultBox(not_null<Window::SessionController*> controller) {
+	if (Privacy::IsDuressActive()) {
+		return;
+	}
 	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
 		box->setWidth(st::boxWideWidth);
 		box->setTitle(rpl::single(Tr(

@@ -7,6 +7,11 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "window/window_main_menu.h"
 
+#include "helix/helix_archive.h"
+#include "helix/helix_config.h"
+#include "helix/helix_ghost.h"
+#include "helix/helix_privacy.h"
+#include "helix/helix_qol.h"
 #include "helix/helix_updater.h"
 #include "helix/helix_version.h"
 
@@ -855,6 +860,60 @@ void MainMenu::setupMenu() {
 			_nightThemeSwitches.fire_copy(*darkMode);
 		}
 	}, _nightThemeToggle->lifetime());
+
+	_menu->add(
+		object_ptr<Ui::PlainShadow>(_menu),
+		{ 0, st::mainMenuSkip, 0, st::mainMenuSkip });
+
+	const auto ghostToggle = addAction(
+		rpl::single(Helix::Tr(u"Ghost Mode"_q, u"Режим призрака"_q)),
+		{ &st::menuIconStealth }
+	)->toggleOn(
+		rpl::single(rpl::empty)
+		| rpl::then(Helix::Config::Instance().changes())
+		| rpl::map([] { return Helix::Ghost::IsMasterActive(); })
+		| rpl::distinct_until_changed());
+	ghostToggle->toggledChanges(
+	) | rpl::filter([](bool on) {
+		return on != Helix::Ghost::IsMasterActive();
+	}) | rpl::on_next([=](bool on) {
+		Helix::Ghost::SetMasterEnabled(&controller->session(), on);
+		controller->showToast(on
+			? Helix::Tr(
+				u"Ghost Mode ON: offline, read/typing/views hidden"_q,
+				u"Режим призрака ВКЛ: оффлайн, прочтение/набор/просмотры скрыты"_q)
+			: Helix::Tr(
+				u"Ghost Mode OFF"_q,
+				u"Режим призрака ВЫКЛ"_q));
+	}, ghostToggle->lifetime());
+
+	const auto blurToggle = addAction(
+		rpl::single(Helix::Tr(u"Privacy Blur (Ctrl+Shift+B)"_q, u"Режим метро (Ctrl+Shift+B)"_q)),
+		{ &st::menuIconLock }
+	)->toggleOn(Helix::Privacy::BlurChanges());
+	blurToggle->toggledChanges(
+	) | rpl::filter([](bool on) {
+		return on != Helix::Privacy::IsBlurActive();
+	}) | rpl::on_next([](bool on) {
+		Helix::Privacy::SetBlurActive(on);
+	}, blurToggle->lifetime());
+
+	if (!Helix::Privacy::IsDuressActive()) {
+		addAction(
+			rpl::single(Helix::Tr(u"Message Bookmarks"_q, u"Закладки сообщений"_q)),
+			{ &st::menuIconSavedMessages }
+		)->setClickedCallback([=] {
+			closeLayer();
+			Helix::ShowBookmarksBox(controller);
+		});
+	}
+	addAction(
+		rpl::single(Helix::Tr(u"Archive Viewer (ZIP)"_q, u"Просмотр ZIP-архива"_q)),
+		{ &st::menuIconArchiveOpen }
+	)->setClickedCallback([=] {
+		closeLayer();
+		Helix::ShowArchiveViewerBox(controller);
+	});
 }
 
 void MainMenu::resizeEvent(QResizeEvent *e) {

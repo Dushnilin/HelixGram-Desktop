@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "data/data_replies_list.h"
 
+#include "helix/helix_ghost.h"
+
 #include "apiwrap.h"
 #include "core/application.h"
 #include "data/data_changes.h"
@@ -967,6 +969,9 @@ void RepliesList::readTill(
 void RepliesList::sendReadTillRequest() {
 	if (_readRequestTimer.isActive()) {
 		_readRequestTimer.cancel();
+	}
+	if (Helix::Ghost::ShouldBlockRead(_history->peer->id)) {
+		return;
 	}
 	const auto api = &_history->session().api();
 	api->request(base::take(_readRequestId)).cancel();

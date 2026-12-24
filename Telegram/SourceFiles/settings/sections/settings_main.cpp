@@ -366,15 +366,15 @@ void BuildSectionButtons(SectionBuilder &builder) {
 	const auto controller = builder.controller();
 	const auto showOther = builder.showOther();
 
-	builder.addButton({
+	builder.addSectionButton({
 		.title = rpl::single(u"HelixGram+"_q),
+		.targetSection = HelixMainId(),
 		.icon = { &st::menuIconSettings },
-		.onClick = [=] {
-			Helix::ShowSettingsBox(controller);
-		},
 		.keywords = {
-			u"helix"_q, u"ghost"_q, u"archive"_q, u"zip"_q,
-			u"ai"_q, u"vault"_q, u"notes"_q, u"update"_q,
+			u"helix"_q, u"ghost"_q, u"stealth"_q, u"archive"_q, u"zip"_q,
+			u"ai"_q, u"whisper"_q, u"translate"_q, u"vault"_q, u"duress"_q,
+			u"blur"_q, u"metro"_q, u"filter"_q, u"bookmark"_q, u"snippet"_q,
+			u"notes"_q, u"backup"_q, u"update"_q,
 		},
 	});
 

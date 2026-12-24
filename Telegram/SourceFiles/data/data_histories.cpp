@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_histories.h"
 
 #include "helix/helix_config.h"
+#include "helix/helix_ghost.h"
 
 #include "api/api_text_entities.h"
 #include "apiwrap.h"
@@ -755,7 +756,7 @@ void Histories::sendReadRequests() {
 void Histories::sendReadRequest(not_null<History*> history, State &state) {
 	Expects(state.willReadTill > state.sentReadTill);
 
-	if (Helix::Config::GhostReadReceipts()) {
+	if (Helix::Ghost::ShouldBlockRead(history->peer->id)) {
 		state.willReadTill = 0;
 		state.willReadWhen = 0;
 		return;
@@ -1225,6 +1226,7 @@ int Histories::sendPreparedMessage(
 					const MTPUpdates &result,
 					const MTP::Response &response) {
 				api->applyUpdates(result, randomId);
+				Helix::Ghost::OnOutgoingMessageSent(session, history);
 				done(result, response);
 				finish();
 			}).fail([=](

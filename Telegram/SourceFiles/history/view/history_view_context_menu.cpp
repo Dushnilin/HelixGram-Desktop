@@ -10,7 +10,11 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "helix/helix_ai.h"
 #include "helix/helix_archive.h"
 #include "helix/helix_config.h"
+#include "helix/helix_inspector.h"
+#include "helix/helix_privacy.h"
+#include "helix/helix_qol.h"
 #include "helix/helix_version.h"
+#include "helix/helix_voice_media.h"
 
 #include "api/api_attached_stickers.h"
 #include "api/api_editing.h"
@@ -1445,6 +1449,65 @@ void AddMessageActions(
 	AddReportAction(menu, request, list);
 	AddBlockSenderAction(menu, request, list);
 	if (request.item && request.selectedItems.empty()) {
+		const auto item = request.item;
+		const auto ctrl = list->controller();
+		const auto fid = item->fullId();
+		if (Helix::Privacy::ShouldCollapseAdMessage(item)) {
+			menu->addAction(Helix::Tr(
+				u"Reveal hidden ad post"_q,
+				u"Показать скрытую рекламу"_q), [=] {
+				Helix::Privacy::RevealAdMessage(fid);
+				if (const auto live = ctrl->session().data().message(fid)) {
+					ctrl->session().data().requestItemRepaint(live);
+				}
+			}, &st::menuIconShowAll);
+		}
+		if (!Helix::Privacy::IsDuressActive()) {
+			menu->addAction(Helix::Tr(
+				u"Bookmark with #tags"_q,
+				u"В закладки с #тегами"_q), [=] {
+				if (const auto live = ctrl->session().data().message(fid)) {
+					Helix::ShowAddBookmarkBox(ctrl, live);
+				}
+			}, &st::menuIconSavedMessages);
+		}
+		if (item->Get<HistoryMessageEdited>() && Helix::Config::EnableEditDiff()) {
+			menu->addAction(Helix::Tr(
+				u"Edit History (Diff)"_q,
+				u"История правок (Diff)"_q), [=] {
+				if (const auto live = ctrl->session().data().message(fid)) {
+					Helix::ShowMessageEditDiffBox(ctrl, live);
+				}
+			}, &st::menuIconEdit);
+		}
+		menu->addAction(Helix::Tr(
+			u"Message Inspector"_q,
+			u"Инспектор сообщения"_q), [=] {
+			if (const auto live = ctrl->session().data().message(fid)) {
+				Helix::ShowMessageInspectorBox(ctrl, live);
+			}
+		}, &st::menuIconInfo);
+		if (const auto media = item->media()) {
+			if (const auto doc = media->document()) {
+				const auto path = doc->filepath(true);
+				if (!path.isEmpty()) {
+					const auto history = item->history();
+					if (doc->isVideoFile() && !doc->isVideoMessage()) {
+						menu->addAction(Helix::Tr(
+							u"Send as Round Video Note"_q,
+							u"Отправить как кружок"_q), [=] {
+							Helix::ConvertAndSendAsRound(ctrl, history, path);
+						}, &st::menuIconVideoChat);
+					} else if (doc->isAudioFile() && !doc->isVoiceMessage()) {
+						menu->addAction(Helix::Tr(
+							u"Send as Voice Message"_q,
+							u"Отправить как голосовое"_q), [=] {
+							Helix::ConvertAndSendAsVoice(ctrl, history, path);
+						}, &st::menuIconVideoChat);
+					}
+				}
+			}
+		}
 		AddEphemeralMessageActions(
 			menu,
 			list->controller()->uiShow(),

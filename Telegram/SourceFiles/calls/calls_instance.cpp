@@ -7,6 +7,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "calls/calls_instance.h"
 
+#include "helix/helix_config.h"
+#include "helix/helix_privacy.h"
+
 #include "apiwrap.h"
 #include "base/platform/base_platform_file_utilities.h"
 #include "base/unixtime.h"
@@ -284,6 +287,18 @@ void Instance::startOutgoingCall(
 		return;
 	}
 	const auto session = &user->session();
+	if (!args.isConfirmed && Helix::Config::GuardConfirmCalls()) {
+		const auto weakUser = base::make_weak(session);
+		Helix::Privacy::ConfirmOutgoingCall(user, args.video, [=] {
+			if (!weakUser) {
+				return;
+			}
+			auto confirmed = args;
+			confirmed.isConfirmed = true;
+			startOutgoingCall(user, confirmed);
+		});
+		return;
+	}
 	requestPermissionsOrFail(crl::guard(session, [=] {
 		if (session->account().maybeSession() != session
 			|| activateCurrentCall()

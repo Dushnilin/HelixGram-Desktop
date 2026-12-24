@@ -9,6 +9,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "helix/helix_config.h"
 #include "helix/helix_freedom.h"
+#include "helix/helix_ghost.h"
 
 #include "api/api_ai_compose_styles.h"
 #include "api/api_attached_stickers.h"
@@ -1530,15 +1531,15 @@ void ApiWrap::migrateFail(not_null<PeerData*> peer, const QString &error) {
 
 void ApiWrap::markContentsRead(
 		const base::flat_set<not_null<HistoryItem*>> &items) {
-	if (Helix::Config::GhostReadReceipts()) {
-		return;
-	}
 	auto markedIds = QVector<MTPint>();
 	auto channelMarkedIds = base::flat_map<
 		not_null<ChannelData*>,
 		QVector<MTPint>>();
 	markedIds.reserve(items.size());
 	for (const auto &item : items) {
+		if (Helix::Ghost::ShouldBlockReadContents(item->history()->peer->id)) {
+			continue;
+		}
 		if (!item->markContentsRead(true) || !item->isRegular()) {
 			continue;
 		}
@@ -1564,7 +1565,7 @@ void ApiWrap::markContentsRead(
 }
 
 void ApiWrap::markContentsRead(not_null<HistoryItem*> item) {
-	if (Helix::Config::GhostReadReceipts()) {
+	if (Helix::Ghost::ShouldBlockReadContents(item->history()->peer->id)) {
 		return;
 	}
 	if (!item->markContentsRead(true) || !item->isRegular()) {

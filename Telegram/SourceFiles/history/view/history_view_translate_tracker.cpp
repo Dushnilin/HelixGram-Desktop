@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "history/view/history_view_translate_tracker.h"
 
+#include "helix/helix_config.h"
+
 #include "api/api_transcribes.h"
 #include "apiwrap.h"
 #include "core/application.h"
@@ -63,11 +65,19 @@ void TranslateTracker::setup() {
 	}) | rpl::distinct_until_changed();
 
 	using namespace rpl::mappers;
+	auto aiTranslateActive = rpl::single(rpl::empty)
+		| rpl::then(Helix::Config::Instance().changes())
+		| rpl::map([] {
+			return Helix::Config::AiLiveTranslateEnabled()
+				&& !Helix::Config::AiApiKey().isEmpty();
+		})
+		| rpl::distinct_until_changed();
 	_trackingLanguage = rpl::combine(
 		Core::App().settings().translateChatEnabledValue(),
 		Data::AmPremiumValue(&_history->session()),
 		std::move(autoTranslationValue),
-		_1 && (_2 || _3));
+		std::move(aiTranslateActive),
+		(_1 && (_2 || _3)) || _4);
 	_trackingLanguage.value() | rpl::on_next([=](bool tracking) {
 		_trackingLifetime.destroy();
 		if (tracking) {

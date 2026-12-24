@@ -7,6 +7,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "history/view/history_view_message.h"
 
+#include "helix/helix_privacy.h"
+#include "helix/helix_version.h"
+
 #include "api/api_suggest_post.h"
 #include "api/api_transcribes.h"
 #include "base/qt/qt_key_modifiers.h"
@@ -1872,6 +1875,24 @@ void Message::draw(QPainter &p, PaintContext context) const {
 	}
 
 	if (isHidden()) {
+		return;
+	}
+
+	if (Helix::Privacy::ShouldCollapseAdMessage(item)) {
+		auto hq = PainterHighQualityEnabler(p);
+		const auto radius = st::bubbleRadiusSmall;
+		p.setPen(Qt::NoPen);
+		p.setBrush(stm->msgBg);
+		p.drawRoundedRect(g, radius, radius);
+		p.setPen(stm->msgServiceFg);
+		p.setFont(st::normalFont);
+		const auto stubText = Helix::Tr(
+			u"[Ad hidden by HelixGram filter • Right-click to reveal]"_q,
+			u"[Реклама скрыта фильтром HelixGram • ПКМ → Показать]"_q);
+		p.drawText(
+			g.marginsRemoved(st::msgPadding),
+			Qt::AlignVCenter | Qt::AlignLeft | Qt::TextWordWrap,
+			stubText);
 		return;
 	}
 

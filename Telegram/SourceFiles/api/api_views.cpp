@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "api/api_views.h"
 
+#include "helix/helix_ghost.h"
+
 #include "apiwrap.h"
 #include "data/data_peer.h"
 #include "data/data_peer_id.h"
@@ -84,6 +86,10 @@ void ViewsManager::pollExtendedMedia(
 
 void ViewsManager::viewsIncrement() {
 	for (auto i = _toIncrement.begin(); i != _toIncrement.cend();) {
+		if (Helix::Ghost::ShouldBlockChannelViews(i->first->id)) {
+			i = _toIncrement.erase(i);
+			continue;
+		}
 		if (_incrementRequests.contains(i->first)) {
 			++i;
 			continue;

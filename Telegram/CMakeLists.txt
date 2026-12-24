@@ -2948,14 +2948,24 @@ PRIVATE
     helix/helix_ai.h
     helix/helix_archive.cpp
     helix/helix_archive.h
+    helix/helix_backup.cpp
+    helix/helix_backup.h
     helix/helix_config.cpp
     helix/helix_config.h
     helix/helix_freedom.cpp
     helix/helix_freedom.h
+    helix/helix_ghost.cpp
+    helix/helix_ghost.h
     helix/helix_history_store.cpp
     helix/helix_history_store.h
+    helix/helix_inspector.cpp
+    helix/helix_inspector.h
     helix/helix_notes.cpp
     helix/helix_notes.h
+    helix/helix_privacy.cpp
+    helix/helix_privacy.h
+    helix/helix_qol.cpp
+    helix/helix_qol.h
     helix/helix_settings.cpp
     helix/helix_settings.h
     helix/helix_updater.cpp
@@ -2963,6 +2973,10 @@ PRIVATE
     helix/helix_vault.cpp
     helix/helix_vault.h
     helix/helix_version.h
+    helix/helix_voice_media.cpp
+    helix/helix_voice_media.h
+    helix/helix_zip_reader.cpp
+    helix/helix_zip_reader.h
     helix/helix_zip_writer.cpp
     helix/helix_zip_writer.h
     tray_accounts_menu.h

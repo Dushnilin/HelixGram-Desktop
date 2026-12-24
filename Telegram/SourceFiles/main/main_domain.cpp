@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "main/main_domain.h"
 
+#include "helix/helix_privacy.h"
+
 #include "core/application.h"
 #include "core/core_settings.h"
 #include "core/crash_reports.h"
@@ -116,7 +118,17 @@ bool Domain::tryPasscode(
 				? (startWith(std::move(derived))
 					== Storage::StartResult::Success)
 				: _local->checkPasscode(std::move(derived));
-			done(correct);
+			if (correct) {
+				Helix::Privacy::ResetDuressMode();
+				done(true);
+				return;
+			}
+			if (!cold && Helix::Privacy::VerifyDuressPin(passcode)) {
+				Helix::Privacy::ActivateDuressMode();
+				done(true);
+				return;
+			}
+			done(false);
 		}));
 	return true;
 }

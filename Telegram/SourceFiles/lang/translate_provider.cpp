@@ -7,6 +7,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "lang/translate_provider.h"
 
+#include "helix/helix_ai.h"
+#include "helix/helix_config.h"
+
 #include "base/options.h"
 #include "core/application.h"
 #include "core/core_settings.h"
@@ -33,6 +36,10 @@ namespace Ui {
 
 std::unique_ptr<TranslateProvider> CreateTranslateProvider(
 		not_null<Main::Session*> session) {
+	if (Helix::Config::AiLiveTranslateEnabled()
+		&& !Helix::Config::AiApiKey().isEmpty()) {
+		return Helix::CreateAiTranslateProvider();
+	}
 	const auto urlTemplate = OptionTranslateUrlTemplate.value();
 	if (!urlTemplate.isEmpty()
 		&& urlTemplate.contains(u"%q"_q)) {

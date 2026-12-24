@@ -3,6 +3,7 @@
 
 #include "data/data_peer.h"
 #include "helix/helix_config.h"
+#include "helix/helix_privacy.h"
 #include "helix/helix_version.h"
 #include "ui/layers/generic_box.h"
 #include "ui/vertical_list.h"
@@ -172,6 +173,9 @@ void ProfileHistoryStore::clearForPeer(quint64 peerId) {
 void ShowContactNoteBox(
 		not_null<Window::SessionController*> controller,
 		not_null<PeerData*> peer) {
+	if (Privacy::IsDuressActive()) {
+		return;
+	}
 	const auto peerId = peer->id.value;
 	const auto current = Config::ContactNote(peerId);
 	controller->show(Box([=](not_null<Ui::GenericBox*> box) {

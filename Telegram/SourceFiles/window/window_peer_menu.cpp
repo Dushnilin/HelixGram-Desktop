@@ -10,9 +10,13 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "helix/helix_ai.h"
 #include "helix/helix_archive.h"
 #include "helix/helix_config.h"
+#include "helix/helix_ghost.h"
+#include "helix/helix_inspector.h"
 #include "helix/helix_notes.h"
+#include "helix/helix_privacy.h"
 #include "helix/helix_vault.h"
 #include "helix/helix_version.h"
+#include "helix/helix_voice_media.h"
 
 #include "api/api_blocked_peers.h"
 #include "api/api_chat_filters.h"
@@ -1987,6 +1991,18 @@ void Filler::fillContextMenuActions() {
 	} else if (_peer) {
 		const auto peer = _peer;
 		const auto controller = _controller;
+		if (Helix::Ghost::ShouldBlockRead(peer->id)) {
+			_addAction(Helix::Tr(
+				u"Mark Read on Server (Ghost)"_q,
+				u"Отметить прочитанным (Ghost)"_q), [=] {
+				Helix::Ghost::MarkPeerReadOnServer(controller, peer);
+			}, &st::menuIconMarkRead);
+		}
+		_addAction(Helix::Tr(
+			u"Per-Chat Ghost Mode..."_q,
+			u"Режим призрака для чата..."_q), [=] {
+			Helix::Ghost::ShowPerChatGhostBox(controller, peer);
+		}, &st::menuIconStealth);
 		_addAction(Helix::Tr(
 			u"HelixArchive: Export ZIP"_q,
 			u"HelixArchive: Экспорт в ZIP"_q), [=] {
@@ -2041,11 +2057,28 @@ void Filler::fillHistoryActions() {
 	if (_peer) {
 		const auto peer = _peer;
 		const auto controller = _controller;
+		if (Helix::Ghost::ShouldBlockRead(peer->id)) {
+			_addAction(Helix::Tr(
+				u"Mark Read on Server (Ghost)"_q,
+				u"Отметить прочитанным (Ghost)"_q), [=] {
+				Helix::Ghost::MarkPeerReadOnServer(controller, peer);
+			}, &st::menuIconMarkRead);
+		}
+		_addAction(Helix::Tr(
+			u"Per-Chat Ghost Mode..."_q,
+			u"Режим призрака для чата..."_q), [=] {
+			Helix::Ghost::ShowPerChatGhostBox(controller, peer);
+		}, &st::menuIconStealth);
 		_addAction(Helix::Tr(
 			u"HelixArchive: Export ZIP"_q,
 			u"HelixArchive: Экспорт в ZIP"_q), [=] {
 			Helix::ShowArchiveBox(controller, peer);
 		}, &st::menuIconExport);
+		_addAction(Helix::Tr(
+			u"Schedule Auto-Archive"_q,
+			u"Авто-архив по расписанию"_q), [=] {
+			Helix::ShowArchiveSchedulesBox(controller, peer);
+		}, &st::menuIconRestore);
 		if (Helix::Config::AiSummaryEnabled()) {
 			_addAction(Helix::Tr(
 				u"AI Chat Summary"_q,
@@ -2053,33 +2086,50 @@ void Filler::fillHistoryActions() {
 				Helix::ShowAiSummaryBox(controller, peer);
 			}, &st::menuIconTranslate);
 		}
-		if (Helix::Config::EnableContactNotes()) {
+		if (Helix::Config::EnableContactNotes() && !Helix::Privacy::IsDuressActive()) {
 			_addAction(Helix::Tr(
 				u"Local Note"_q,
 				u"Локальная заметка"_q), [=] {
 				Helix::ShowContactNoteBox(controller, peer);
 			}, &st::menuIconEdit);
 		}
-		if (peer->isUser() && Helix::Config::EnableProfileHistory()) {
+		if (peer->isUser() && Helix::Config::EnableProfileHistory() && !Helix::Privacy::IsDuressActive()) {
 			_addAction(Helix::Tr(
 				u"Profile History"_q,
 				u"История профиля"_q), [=] {
 				Helix::ShowProfileHistoryBox(controller, peer);
 			}, &st::menuIconProfile);
 		}
-		const auto isHidden = Helix::Config::HiddenPeerIds().contains(peer->id.value);
-		_addAction(isHidden
-			? Helix::Tr(u"Remove from Vault"_q, u"Убрать из Сейфа"_q)
-			: Helix::Tr(u"Hide in Vault"_q, u"Скрыть в Сейф"_q), [=] {
-			Helix::Config::Instance().setPeerHidden(peer->id.value, !isHidden);
-			if (!isHidden && Helix::Config::HiddenVaultPin().isEmpty()) {
-				Helix::ShowVaultPinBox(controller);
-			} else {
-				controller->showToast(isHidden
-					? Helix::Tr(u"Removed from Hidden Vault"_q, u"Чат убран из Сейфа"_q)
-					: Helix::Tr(u"Hidden in Vault"_q, u"Чат скрыт в Сейф"_q));
-			}
-		}, &st::menuIconLock);
+		_addAction(Helix::Tr(
+			u"Chat / User Inspector"_q,
+			u"Инспектор чата / профиля"_q), [=] {
+			Helix::ShowUserInspectorBox(controller, peer);
+		}, &st::menuIconInfo);
+		_addAction(Helix::Tr(
+			u"Send Audio as Voice..."_q,
+			u"Отправить аудио как голосовое..."_q), [=] {
+			Helix::PickAndSendAsVoice(controller, peer->owner().history(peer));
+		}, &st::menuIconVideoChat);
+		_addAction(Helix::Tr(
+			u"Send Video as Round Note..."_q,
+			u"Отправить видео как кружок..."_q), [=] {
+			Helix::PickAndSendAsRound(controller, peer->owner().history(peer));
+		}, &st::menuIconVideoChat);
+		if (!Helix::Privacy::IsDuressActive()) {
+			const auto isHidden = Helix::Config::HiddenPeerIds().contains(peer->id.value);
+			_addAction(isHidden
+				? Helix::Tr(u"Remove from Vault"_q, u"Убрать из Сейфа"_q)
+				: Helix::Tr(u"Hide in Vault"_q, u"Скрыть в Сейф"_q), [=] {
+				Helix::Config::Instance().setPeerHidden(peer->id.value, !isHidden);
+				if (!isHidden && Helix::Config::HiddenVaultPin().isEmpty()) {
+					Helix::ShowVaultPinBox(controller);
+				} else {
+					controller->showToast(isHidden
+						? Helix::Tr(u"Removed from Hidden Vault"_q, u"Чат убран из Сейфа"_q)
+						: Helix::Tr(u"Hidden in Vault"_q, u"Чат скрыт в Сейф"_q));
+				}
+			}, &st::menuIconLock);
+		}
 	}
 	addTranslate();
 	addReport();
@@ -2123,6 +2173,18 @@ void Filler::fillProfileActions() {
 	} else if (_peer) {
 		const auto peer = _peer;
 		const auto controller = _controller;
+		if (Helix::Ghost::ShouldBlockRead(peer->id)) {
+			_addAction(Helix::Tr(
+				u"Mark Read on Server (Ghost)"_q,
+				u"Отметить прочитанным (Ghost)"_q), [=] {
+				Helix::Ghost::MarkPeerReadOnServer(controller, peer);
+			}, &st::menuIconMarkRead);
+		}
+		_addAction(Helix::Tr(
+			u"Per-Chat Ghost Mode..."_q,
+			u"Режим призрака для чата..."_q), [=] {
+			Helix::Ghost::ShowPerChatGhostBox(controller, peer);
+		}, &st::menuIconStealth);
 		_addAction(Helix::Tr(
 			u"HelixArchive: Export ZIP"_q,
 			u"HelixArchive: Экспорт в ZIP"_q), [=] {
@@ -2132,19 +2194,63 @@ void Filler::fillProfileActions() {
 	if (_peer) {
 		const auto peer = _peer;
 		const auto controller = _controller;
-		if (Helix::Config::EnableContactNotes()) {
+		if (Helix::Ghost::ShouldBlockRead(peer->id)) {
+			_addAction(Helix::Tr(
+				u"Mark Read on Server (Ghost)"_q,
+				u"Отметить прочитанным (Ghost)"_q), [=] {
+				Helix::Ghost::MarkPeerReadOnServer(controller, peer);
+			}, &st::menuIconMarkRead);
+		}
+		_addAction(Helix::Tr(
+			u"Per-Chat Ghost Mode..."_q,
+			u"Режим призрака для чата..."_q), [=] {
+			Helix::Ghost::ShowPerChatGhostBox(controller, peer);
+		}, &st::menuIconStealth);
+		_addAction(Helix::Tr(
+			u"Schedule Auto-Archive"_q,
+			u"Авто-архив по расписанию"_q), [=] {
+			Helix::ShowArchiveSchedulesBox(controller, peer);
+		}, &st::menuIconRestore);
+		if (Helix::Config::AiSummaryEnabled()) {
+			_addAction(Helix::Tr(
+				u"AI Chat Summary"_q,
+				u"AI-выжимка чата"_q), [=] {
+				Helix::ShowAiSummaryBox(controller, peer);
+			}, &st::menuIconTranslate);
+		}
+		if (Helix::Config::EnableContactNotes() && !Helix::Privacy::IsDuressActive()) {
 			_addAction(Helix::Tr(
 				u"Local Note"_q,
 				u"Локальная заметка"_q), [=] {
 				Helix::ShowContactNoteBox(controller, peer);
 			}, &st::menuIconEdit);
 		}
-		if (peer->isUser() && Helix::Config::EnableProfileHistory()) {
+		if (peer->isUser() && Helix::Config::EnableProfileHistory() && !Helix::Privacy::IsDuressActive()) {
 			_addAction(Helix::Tr(
 				u"Profile History"_q,
 				u"История профиля"_q), [=] {
 				Helix::ShowProfileHistoryBox(controller, peer);
 			}, &st::menuIconProfile);
+		}
+		_addAction(Helix::Tr(
+			u"Chat / User Inspector"_q,
+			u"Инспектор чата / профиля"_q), [=] {
+			Helix::ShowUserInspectorBox(controller, peer);
+		}, &st::menuIconInfo);
+		if (!Helix::Privacy::IsDuressActive()) {
+			const auto isHidden = Helix::Config::HiddenPeerIds().contains(peer->id.value);
+			_addAction(isHidden
+				? Helix::Tr(u"Remove from Vault"_q, u"Убрать из Сейфа"_q)
+				: Helix::Tr(u"Hide in Vault"_q, u"Скрыть в Сейф"_q), [=] {
+				Helix::Config::Instance().setPeerHidden(peer->id.value, !isHidden);
+				if (!isHidden && Helix::Config::HiddenVaultPin().isEmpty()) {
+					Helix::ShowVaultPinBox(controller);
+				} else {
+					controller->showToast(isHidden
+						? Helix::Tr(u"Removed from Hidden Vault"_q, u"Чат убран из Сейфа"_q)
+						: Helix::Tr(u"Hidden in Vault"_q, u"Чат скрыт в Сейф"_q));
+				}
+			}, &st::menuIconLock);
 		}
 	}
 	addToggleNoForwards();
@@ -2165,6 +2271,18 @@ void Filler::fillRepliesActions() {
 		const auto rootId = _topic->rootId();
 		const auto topicTitle = _topic->title();
 		const auto controller = _controller;
+		if (Helix::Ghost::ShouldBlockRead(peer->id)) {
+			_addAction(Helix::Tr(
+				u"Mark Read on Server (Ghost)"_q,
+				u"Отметить прочитанным (Ghost)"_q), [=] {
+				Helix::Ghost::MarkPeerReadOnServer(controller, peer);
+			}, &st::menuIconMarkRead);
+		}
+		_addAction(Helix::Tr(
+			u"Per-Chat Ghost Mode..."_q,
+			u"Режим призрака для чата..."_q), [=] {
+			Helix::Ghost::ShowPerChatGhostBox(controller, peer);
+		}, &st::menuIconStealth);
 		_addAction(Helix::Tr(
 			u"HelixArchive: Export Topic ZIP"_q,
 			u"HelixArchive: Экспорт ветки в ZIP"_q), [=] {
@@ -4448,12 +4566,16 @@ Fn<void()> DeleteAndLeaveHandler(
 			if (controller->showFrozenError() || (*requestId > 0)) {
 				return;
 			}
-			controller->show(Box(DeleteChatBox, peer, leaveAsCreator));
+			Helix::Privacy::ConfirmLeavePrivateChat(controller, peer, [=] {
+				controller->show(Box(DeleteChatBox, peer, leaveAsCreator));
+			});
 		};
 	}
 	return [=] {
 		if (!controller->showFrozenError()) {
-			controller->show(Box(DeleteChatBox, peer, nullptr));
+			Helix::Privacy::ConfirmLeavePrivateChat(controller, peer, [=] {
+				controller->show(Box(DeleteChatBox, peer, nullptr));
+			});
 		}
 	};
 }
