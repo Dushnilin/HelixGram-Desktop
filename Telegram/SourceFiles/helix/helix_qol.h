@@ -46,4 +46,14 @@ void ShowAddBookmarkBox(
 
 void ShowBookmarksBox(not_null<Window::SessionController*> controller);
 
+// --- Unread Navigator & Quick Jump for Folders ---
+void JumpToNextUnreadInFolder(
+	not_null<Window::SessionController*> controller,
+	int filterId);
+
+void ShowUnreadNavigatorBox(
+	not_null<Window::SessionController*> controller,
+	int filterId,
+	const QString &folderTitle = {});
+
 } // namespace Helix

@@ -898,6 +898,17 @@ void MainMenu::setupMenu() {
 		Helix::Privacy::SetBlurActive(on);
 	}, blurToggle->lifetime());
 
+	addAction(
+		rpl::single(Helix::Tr(
+			u"Unread Chats (Ctrl+Shift+N)"_q,
+			u"Непрочитанные чаты (Ctrl+Shift+N)"_q)),
+		{ &st::menuIconSearch }
+	)->setClickedCallback([=] {
+		closeLayer();
+		Helix::ShowUnreadNavigatorBox(
+			controller,
+			controller->activeChatsFilterCurrent());
+	});
 	if (!Helix::Privacy::IsDuressActive()) {
 		addAction(
 			rpl::single(Helix::Tr(u"Message Bookmarks"_q, u"Закладки сообщений"_q)),

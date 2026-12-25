@@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "helix/helix_ai.h"
 #include "helix/helix_config.h"
 #include "helix/helix_privacy.h"
+#include "helix/helix_qol.h"
 #include "helix/helix_version.h"
 
 #include "api/api_chat_filters.h"
@@ -725,7 +726,11 @@ base::unique_qptr<Ui::SideBarButton> FiltersMenu::prepareButton(
 				&_session->session(),
 				std::nullopt));
 		} else if (id >= 0) {
-			_session->setActiveChatsFilter(id);
+			if (id == _activeFilterId) {
+				Helix::JumpToNextUnreadInFolder(_session, id);
+			} else {
+				_session->setActiveChatsFilter(id);
+			}
 		} else {
 			openFiltersSettings();
 		}
@@ -792,6 +797,37 @@ void FiltersMenu::showMenu(QPoint position, FilterId id) {
 		i->second.get(),
 		st::popupMenuWithIcons);
 	const auto addAction = Ui::Menu::CreateAddActionCallback(_popupMenu);
+	const auto resolveTitle = [&](FilterId fid) {
+		if (fid <= 0) {
+			return Helix::Tr(u"All Chats"_q, u"Все чаты"_q);
+		}
+		const auto &list = _session->session().data().chatsFilters().list();
+		for (const auto &f : list) {
+			if (f.id() == fid) {
+				return f.title().text.text;
+			}
+		}
+		return QString();
+	};
+	const auto folderTitle = resolveTitle(id);
+
+	addAction(
+		Helix::Tr(
+			u"Unread Chats Navigator (Ctrl+Shift+N)"_q,
+			u"Непрочитанные чаты (Ctrl+Shift+N)"_q),
+		crl::guard(&_outer, [=] {
+			Helix::ShowUnreadNavigatorBox(_session, id, folderTitle);
+		}),
+		&st::menuIconSearch);
+	addAction(
+		Helix::Tr(
+			u"Jump to Next Unread (Ctrl+Shift+U)"_q,
+			u"Следующий непрочитанный (Ctrl+Shift+U)"_q),
+		crl::guard(&_outer, [=] {
+			Helix::JumpToNextUnreadInFolder(_session, id);
+		}),
+		&st::menuIconShowInChat);
+
 	if (id) {
 		addAction(
 			tr::lng_filters_context_edit(tr::now),
@@ -799,18 +835,10 @@ void FiltersMenu::showMenu(QPoint position, FilterId id) {
 			&st::menuIconEdit);
 
 		if (Helix::Config::AiFolderDigestEnabled()) {
-			const auto &list = _session->session().data().chatsFilters().list();
-			QString title;
-			for (const auto &f : list) {
-				if (f.id() == id) {
-					title = f.title().text.text;
-					break;
-				}
-			}
 			addAction(
 				Helix::Tr(u"AI Folder Digest"_q, u"AI-дайджест папки"_q),
 				crl::guard(&_outer, [=] {
-					Helix::ShowFolderDigestBox(_session, id, title);
+					Helix::ShowFolderDigestBox(_session, id, folderTitle);
 				}),
 				&st::menuIconTranslate);
 		}

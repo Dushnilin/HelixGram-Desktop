@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "menu/menu_send.h"
 
+#include "helix/helix_version.h"
+
 #include "api/api_common.h"
 #include "apiwrap.h"
 #include "base/event_filter.h"
@@ -968,7 +970,8 @@ void SetupReadAllMenu(
 		not_null<Ui::RpWidget*> button,
 		Fn<Data::Thread*()> currentThread,
 		const QString &text,
-		Fn<void(not_null<Data::Thread*>, Fn<void()>)> sendReadRequest) {
+		Fn<void(not_null<Data::Thread*>, Fn<void()>)> sendReadRequest,
+		Fn<void(not_null<Data::Thread*>)> clearLocally = nullptr) {
 	using Entries = base::flat_set<base::weak_ptr<Data::Thread>>;
 	const auto menu = std::make_shared<base::unique_qptr<Ui::PopupMenu>>();
 	const auto sentForEntries = std::make_shared<Entries>();
@@ -991,6 +994,18 @@ void SetupReadAllMenu(
 				sentForEntries->remove(thread);
 			});
 		}, &st::menuIconMarkRead);
+		if (clearLocally) {
+			(*menu)->addAction(
+				Helix::Tr(
+					u"Clear locally (Ghost Mode)"_q,
+					u"Скрыть локально (Режим призрака)"_q),
+				[=] {
+					if (const auto strong = thread.get()) {
+						clearLocally(strong);
+					}
+				},
+				&st::menuIconStealth);
+		}
 		(*menu)->popup(QCursor::pos());
 	};
 
@@ -1041,7 +1056,12 @@ void SetupUnreadMentionsMenu(
 			Fn<void()> done) {
 		sendOne(base::make_weak(thread), std::move(done), sendOne);
 	};
-	SetupReadAllMenu(button, currentThread, text, sendRequest);
+	const auto clearLocal = [](not_null<Data::Thread*> thread) {
+		const auto topic = thread->asTopic();
+		const auto rootId = topic ? topic->rootId() : MsgId(0);
+		thread->peer()->owner().history(thread->peer())->clearUnreadMentionsFor(rootId);
+	};
+	SetupReadAllMenu(button, currentThread, text, sendRequest, clearLocal);
 }
 
 void SetupUnreadReactionsMenu(
@@ -1087,7 +1107,15 @@ void SetupUnreadReactionsMenu(
 			Fn<void()> done) {
 		sendOne(base::make_weak(thread), std::move(done), sendOne);
 	};
-	SetupReadAllMenu(button, currentThread, text, sendRequest);
+	const auto clearLocal = [](not_null<Data::Thread*> thread) {
+		const auto topic = thread->asTopic();
+		const auto sublist = thread->asSublist();
+		const auto rootId = topic ? topic->rootId() : MsgId(0);
+		thread->peer()->owner().history(thread->peer())->clearUnreadReactionsFor(
+			rootId,
+			sublist);
+	};
+	SetupReadAllMenu(button, currentThread, text, sendRequest, clearLocal);
 }
 
 void SetupUnreadPollVotesMenu(
@@ -1129,7 +1157,12 @@ void SetupUnreadPollVotesMenu(
 			Fn<void()> done) {
 		sendOne(base::make_weak(thread), std::move(done), sendOne);
 	};
-	SetupReadAllMenu(button, currentThread, text, sendRequest);
+	const auto clearLocal = [](not_null<Data::Thread*> thread) {
+		const auto topic = thread->asTopic();
+		const auto rootId = topic ? topic->rootId() : MsgId(0);
+		thread->peer()->owner().history(thread->peer())->clearUnreadPollVotesFor(rootId);
+	};
+	SetupReadAllMenu(button, currentThread, text, sendRequest, clearLocal);
 }
 
 } // namespace SendMenu

@@ -1537,10 +1537,10 @@ void ApiWrap::markContentsRead(
 		QVector<MTPint>>();
 	markedIds.reserve(items.size());
 	for (const auto &item : items) {
-		if (Helix::Ghost::ShouldBlockReadContents(item->history()->peer->id)) {
+		if (!item->markContentsRead(true) || !item->isRegular()) {
 			continue;
 		}
-		if (!item->markContentsRead(true) || !item->isRegular()) {
+		if (Helix::Ghost::ShouldBlockReadContents(item->history()->peer->id)) {
 			continue;
 		}
 		if (const auto channel = item->history()->peer->asChannel()) {
@@ -1565,10 +1565,10 @@ void ApiWrap::markContentsRead(
 }
 
 void ApiWrap::markContentsRead(not_null<HistoryItem*> item) {
-	if (Helix::Ghost::ShouldBlockReadContents(item->history()->peer->id)) {
+	if (!item->markContentsRead(true) || !item->isRegular()) {
 		return;
 	}
-	if (!item->markContentsRead(true) || !item->isRegular()) {
+	if (Helix::Ghost::ShouldBlockReadContents(item->history()->peer->id)) {
 		return;
 	}
 	const auto ids = MTP_vector<MTPint>(1, MTP_int(item->id));

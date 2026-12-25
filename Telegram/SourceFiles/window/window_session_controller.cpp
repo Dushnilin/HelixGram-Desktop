@@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/timer.h"
 #include "helix/helix_archive.h"
 #include "helix/helix_privacy.h"
+#include "helix/helix_qol.h"
 #include "helix/helix_version.h"
 #include "mainwindow.h"
 
@@ -1841,6 +1842,22 @@ SessionController::SessionController(
 			showToast(Helix::Privacy::IsBlurActive()
 				? Helix::Tr(u"Privacy Blur ON"_q, u"Режим метро (блюр) ВКЛ"_q)
 				: Helix::Tr(u"Privacy Blur OFF"_q, u"Режим метро (блюр) ВЫКЛ"_q));
+		});
+
+		// HelixGram global Ctrl+Shift+U jump to next unread chat in current folder.
+		const auto nextUnreadShortcut = new QShortcut(
+			QKeySequence(u"Ctrl+Shift+U"_q),
+			widget().get());
+		QObject::connect(nextUnreadShortcut, &QShortcut::activated, [this] {
+			Helix::JumpToNextUnreadInFolder(this, activeChatsFilterCurrent());
+		});
+
+		// HelixGram global Ctrl+Shift+N open Unread Chats Navigator for current folder.
+		const auto unreadNavShortcut = new QShortcut(
+			QKeySequence(u"Ctrl+Shift+N"_q),
+			widget().get());
+		QObject::connect(unreadNavShortcut, &QShortcut::activated, [this] {
+			Helix::ShowUnreadNavigatorBox(this, activeChatsFilterCurrent());
 		});
 
 		// HelixGram periodic auto-archive schedule checker (every 30 min).

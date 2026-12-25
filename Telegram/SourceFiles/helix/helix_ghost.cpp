@@ -207,9 +207,40 @@ void MarkPeerReadOnServer(
 			topic->readTillEnd();
 		});
 	}
+	// Also clear unread mentions (@), reactions (heart), and poll votes on server + locally.
+	auto &api = peer->session().api();
+	api.request(MTPmessages_ReadMentions(
+		MTP_flags(MTPmessages_ReadMentions::Flags(0)),
+		peer->input(),
+		MTP_int(0)
+	)).done([=](const MTPmessages_AffectedHistory &result) {
+		peer->session().api().applyAffectedHistory(peer, result);
+		peer->owner().history(peer)->clearUnreadMentionsFor(0);
+	}).send();
+	api.request(MTPmessages_ReadReactions(
+		MTP_flags(MTPmessages_ReadReactions::Flags(0)),
+		peer->input(),
+		MTP_int(0),
+		MTPInputPeer()
+	)).done([=](const MTPmessages_AffectedHistory &result) {
+		peer->session().api().applyAffectedHistory(peer, result);
+		peer->owner().history(peer)->clearUnreadReactionsFor(0, nullptr);
+	}).send();
+	api.request(MTPmessages_ReadPollVotes(
+		MTP_flags(MTPmessages_ReadPollVotes::Flags(0)),
+		peer->input(),
+		MTP_int(0)
+	)).done([=](const MTPmessages_AffectedHistory &result) {
+		peer->session().api().applyAffectedHistory(peer, result);
+		peer->owner().history(peer)->clearUnreadPollVotesFor(0);
+	}).send();
+	history->clearUnreadMentionsFor(0);
+	history->clearUnreadReactionsFor(0, nullptr);
+	history->clearUnreadPollVotesFor(0);
+
 	controller->showToast(Tr(
-		u"Marked read on server (Ghost bypass)"_q,
-		u"Отмечено прочитанным на сервере"_q));
+		u"Marked read on server (incl. @mentions & reactions)"_q,
+		u"Отмечено прочитанным на сервере (включая @ и реакции)"_q));
 }
 
 void OnOutgoingMessageSent(

@@ -1,10 +1,17 @@
 // HelixGram Desktop — Word-by-Word Edit Diff, Quick Reply Snippets & Local Message Bookmarks.
 #include "helix/helix_qol.h"
 
+#include "data/data_chat_filters.h"
 #include "data/data_peer.h"
 #include "data/data_session.h"
 #include "data/data_user.h"
+#include "dialogs/dialogs_common.h"
+#include "dialogs/dialogs_indexed_list.h"
+#include "dialogs/dialogs_key.h"
+#include "dialogs/dialogs_main_list.h"
+#include "dialogs/dialogs_row.h"
 #include "helix/helix_config.h"
+#include "helix/helix_ghost.h"
 #include "helix/helix_history_store.h"
 #include "helix/helix_privacy.h"
 #include "helix/helix_version.h"
@@ -513,6 +520,295 @@ void ShowBookmarksBox(not_null<Window::SessionController*> controller) {
 
 		(*rebuild)();
 
+		box->addButton(rpl::single(Tr(u"Close"_q, u"Закрыть"_q)), [=] {
+			box->closeBox();
+		});
+	}));
+}
+
+// =========================================================================
+// Unread Navigator & Quick Jump for Folders
+// =========================================================================
+
+namespace {
+
+struct UnreadChatEntry {
+	not_null<History*> history;
+	not_null<PeerData*> peer;
+	QString title;
+	QString preview;
+	int unreadCount = 0;
+	bool unreadMark = false;
+	bool muted = false;
+	bool hasMention = false;
+	bool hasReaction = false;
+	bool hasPoll = false;
+};
+
+QString ResolveFolderDisplayTitle(
+		not_null<Window::SessionController*> controller,
+		int filterId,
+		const QString &hint) {
+	if (!hint.isEmpty()) {
+		return hint;
+	}
+	if (filterId <= 0) {
+		return Tr(u"All Chats"_q, u"Все чаты"_q);
+	}
+	const auto &list = controller->session().data().chatsFilters().list();
+	for (const auto &f : list) {
+		if (f.id() == filterId) {
+			const auto t = f.title().text.text;
+			if (!t.isEmpty()) {
+				return t;
+			}
+		}
+	}
+	return Tr(u"Folder #%1"_q, u"Папка #%1"_q).arg(filterId);
+}
+
+std::vector<UnreadChatEntry> CollectUnreadChatsInFolder(
+		not_null<Window::SessionController*> controller,
+		int filterId) {
+	std::vector<UnreadChatEntry> out;
+	auto &data = controller->session().data();
+	const auto list = (filterId > 0)
+		? data.chatsFilters().chatsList(FilterId(filterId))
+		: data.chatsList();
+	if (!list) {
+		return out;
+	}
+	for (const auto &row : list->indexed()->all()) {
+		const auto history = row->history();
+		if (!history) {
+			continue;
+		}
+		const auto peer = history->peer;
+		if (Config::IsPeerHidden(peer->id.value)) {
+			continue;
+		}
+		const auto badges = history->chatListBadgesState();
+		if (!badges.unread && !badges.mention && !badges.reaction && !badges.poll) {
+			continue;
+		}
+		UnreadChatEntry entry{
+			.history = history,
+			.peer = peer,
+			.title = peer->name(),
+			.unreadCount = badges.unreadCounter,
+			.unreadMark = badges.unread && (badges.unreadCounter == 0),
+			.muted = badges.unreadMuted,
+			.hasMention = badges.mention,
+			.hasReaction = badges.reaction,
+			.hasPoll = badges.poll,
+		};
+		if (const auto last = history->chatListPreviewMessage()) {
+			auto txt = last->originalText().text.trimmed();
+			txt.replace('\n', ' ');
+			if (txt.isEmpty() && last->media()) {
+				txt = Tr(u"[Media]"_q, u"[Медиа]"_q);
+			}
+			if (txt.size() > 110) {
+				txt = txt.left(110) + u"…"_q;
+			}
+			entry.preview = txt;
+		}
+		out.push_back(std::move(entry));
+	}
+	return out;
+}
+
+} // namespace
+
+void JumpToNextUnreadInFolder(
+		not_null<Window::SessionController*> controller,
+		int filterId) {
+	const auto unread = CollectUnreadChatsInFolder(controller, filterId);
+	if (unread.empty()) {
+		controller->showToast(Tr(
+			u"No unread chats in this folder"_q,
+			u"В этой папке нет непрочитанных чатов"_q));
+		return;
+	}
+	const auto activeKey = controller->activeChatCurrent();
+	const auto activePeer = activeKey.peer();
+
+	size_t nextIdx = 0;
+	if (activePeer) {
+		for (size_t i = 0; i < unread.size(); ++i) {
+			if (unread[i].peer == activePeer) {
+				nextIdx = (i + 1) % unread.size();
+				break;
+			}
+		}
+	}
+	const auto &target = unread[nextIdx];
+	controller->showPeerHistory(
+		target.peer,
+		Window::SectionShow::Way::ClearStack,
+		ShowAtUnreadMsgId);
+	controller->showToast(Tr(
+		u"Unread %1/%2: %3"_q,
+		u"Непрочитанный %1/%2: %3"_q)
+		.arg(nextIdx + 1)
+		.arg(unread.size())
+		.arg(target.title));
+}
+
+void ShowUnreadNavigatorBox(
+		not_null<Window::SessionController*> controller,
+		int filterId,
+		const QString &folderTitle) {
+	const auto resolvedTitle = ResolveFolderDisplayTitle(
+		controller,
+		filterId,
+		folderTitle);
+
+	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+		box->setWidth(st::boxWideWidth);
+		box->setTitle(rpl::single(Tr(
+			u"Unread Chats — %1"_q,
+			u"Непрочитанные — %1"_q).arg(resolvedTitle)));
+
+		const auto content = box->verticalLayout();
+		const auto searchField = box->addRow(object_ptr<Ui::InputField>(
+			content,
+			st::defaultInputField,
+			rpl::single(Tr(
+				u"Filter unread chats by name or message..."_q,
+				u"Поиск непрочитанного чата по имени или тексту..."_q)),
+			QString()));
+
+		const auto filterMode = box->lifetime().make_state<int>(0); // 0=all, 1=unmuted, 2=@/heart
+		const auto modeLabels = box->lifetime().make_state<rpl::event_stream<QString>>();
+		const auto modeName = [](int m) {
+			if (m == 1) return Tr(u"Unmuted only"_q, u"Только со звуком"_q);
+			if (m == 2) return Tr(u"@Mentions & Reactions"_q, u"Только с @ и реакциями"_q);
+			return Tr(u"All unread"_q, u"Все непрочитанные"_q);
+		};
+		const auto modeBtn = Settings::AddButtonWithLabel(
+			content,
+			rpl::single(Tr(u"Show"_q, u"Показать"_q)),
+			modeLabels->events_starting_with(modeName(0)),
+			st::settingsButtonNoIcon);
+
+		const auto summaryLabel = box->addRow(object_ptr<Ui::FlatLabel>(
+			content,
+			rpl::single(QString()),
+			st::boxDividerLabel));
+
+		Ui::AddDivider(content);
+		const auto listWrap = content->add(object_ptr<Ui::VerticalLayout>(content));
+		const auto weakBox = base::make_weak(box);
+		const auto weakCtrl = base::make_weak(controller);
+
+		const auto rebuild = std::make_shared<Fn<void()>>();
+		*rebuild = [=] {
+			while (listWrap->count() > 0) {
+				delete listWrap->widgetAt(0);
+			}
+			const auto all = CollectUnreadChatsInFolder(controller, filterId);
+			const auto q = searchField->getLastText().trimmed();
+			const int mode = *filterMode;
+
+			int shownChats = 0;
+			int totalMsgs = 0;
+			for (const auto &entry : all) {
+				if (mode == 1 && entry.muted && !entry.hasMention) {
+					continue;
+				}
+				if (mode == 2 && !entry.hasMention && !entry.hasReaction && !entry.hasPoll) {
+					continue;
+				}
+				if (!q.isEmpty()
+					&& !entry.title.contains(q, Qt::CaseInsensitive)
+					&& !entry.preview.contains(q, Qt::CaseInsensitive)) {
+					continue;
+				}
+				++shownChats;
+				totalMsgs += entry.unreadCount;
+
+				QStringList tags;
+				if (entry.unreadCount > 0) {
+					tags.append(QString::number(entry.unreadCount));
+				} else if (entry.unreadMark) {
+					tags.append(Tr(u"mark"_q, u"метка"_q));
+				}
+				if (entry.hasMention) tags.append(u"@"_q);
+				if (entry.hasReaction) tags.append(u"♥"_q);
+				if (entry.hasPoll) tags.append(u"📊"_q);
+				if (entry.muted) tags.append(u"🔇"_q);
+
+				const auto btn = Settings::AddButtonWithLabel(
+					listWrap,
+					rpl::single(entry.title),
+					rpl::single(tags.join(u" · "_q)),
+					st::settingsButtonNoIcon);
+				btn->setClickedCallback([=, peer = entry.peer] {
+					if (const auto c = weakCtrl.get()) {
+						c->showPeerHistory(
+							peer,
+							Window::SectionShow::Way::ClearStack,
+							ShowAtUnreadMsgId);
+					}
+					if (const auto b = weakBox.get()) {
+						b->closeBox();
+					}
+				});
+				if (!entry.preview.isEmpty()) {
+					listWrap->add(
+						object_ptr<Ui::FlatLabel>(
+							listWrap,
+							rpl::single(entry.preview),
+							st::boxDividerLabel),
+						style::margins(
+							st::boxRowPadding.left(),
+							0,
+							st::boxRowPadding.right(),
+							st::defaultVerticalListSkip));
+				}
+				Ui::AddDivider(listWrap);
+				if (shownChats >= 150) {
+					break;
+				}
+			}
+
+			summaryLabel->setText(Tr(
+				u"%1 unread chats (%2 messages) in \"%3\""_q,
+				u"Непрочитанных чатов: %1 (сообщений: %2) в «%3»"_q)
+				.arg(shownChats)
+				.arg(totalMsgs)
+				.arg(resolvedTitle));
+
+			if (shownChats == 0) {
+				listWrap->add(
+					object_ptr<Ui::FlatLabel>(
+						listWrap,
+						rpl::single(Tr(
+							u"No matching unread chats."_q,
+							u"Подходящих непрочитанных чатов нет."_q)),
+						st::boxDividerLabel),
+					st::boxRowPadding);
+			}
+		};
+
+		modeBtn->setClickedCallback([=] {
+			*filterMode = (*filterMode + 1) % 3;
+			modeLabels->fire(modeName(*filterMode));
+			(*rebuild)();
+		});
+		searchField->changes() | rpl::on_next([=] {
+			(*rebuild)();
+		}, searchField->lifetime());
+
+		(*rebuild)();
+
+		box->addLeftButton(
+			rpl::single(Tr(u"Next unread"_q, u"К следующему"_q)),
+			[=] {
+				JumpToNextUnreadInFolder(controller, filterId);
+				box->closeBox();
+			});
 		box->addButton(rpl::single(Tr(u"Close"_q, u"Закрыть"_q)), [=] {
 			box->closeBox();
 		});
