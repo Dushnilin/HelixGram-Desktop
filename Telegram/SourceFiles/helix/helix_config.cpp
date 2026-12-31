@@ -16,6 +16,8 @@
 #include <QtCore/QStandardPaths>
 #include <QtCore/QThread>
 
+#include <openssl/rand.h>
+
 namespace Helix {
 namespace {
 
@@ -276,6 +278,28 @@ void Config::loadLocked() {
 		}
 	}
 
+	// Local MCP Server
+	_data.mcpEnabled = o.value(u"mcpEnabled"_q).toBool(false);
+	_data.mcpPort = std::clamp(o.value(u"mcpPort"_q).toInt(27182), 1024, 65535);
+	_data.mcpToken = o.value(u"mcpToken"_q).toString().trimmed();
+	_data.mcpAllowAllChats = o.value(u"mcpAllowAllChats"_q).toBool(false);
+	_data.mcpAllowedPeerIds.clear();
+	for (const auto &v : o.value(u"mcpAllowedPeerIds"_q).toArray()) {
+		bool ok = false;
+		const auto id = v.toString().toULongLong(&ok);
+		if (ok && id != 0) {
+			_data.mcpAllowedPeerIds.insert(id);
+		}
+	}
+	_data.mcpAllowedFolderIds.clear();
+	for (const auto &v : o.value(u"mcpAllowedFolderIds"_q).toArray()) {
+		const auto fid = v.toInt(0);
+		if (fid != 0) {
+			_data.mcpAllowedFolderIds.insert(fid);
+		}
+	}
+	_data.mcpAllowWrite = o.value(u"mcpAllowWrite"_q).toBool(false);
+
 	// Updates
 	_data.updateChannel = o.value(u"updateChannel"_q).toInt(_data.updateChannel);
 	_data.lastUpdateCheckMs = static_cast<qint64>(o.value(u"lastUpdateCheckMs"_q).toDouble(0));
@@ -434,6 +458,23 @@ void Config::saveLocked() const {
 		bmArr.append(bo);
 	}
 	o.insert(u"bookmarks"_q, bmArr);
+
+	// Local MCP Server
+	o.insert(u"mcpEnabled"_q, _data.mcpEnabled);
+	o.insert(u"mcpPort"_q, _data.mcpPort);
+	o.insert(u"mcpToken"_q, _data.mcpToken);
+	o.insert(u"mcpAllowAllChats"_q, _data.mcpAllowAllChats);
+	QJsonArray mcpPeers;
+	for (const auto id : _data.mcpAllowedPeerIds) {
+		mcpPeers.append(QString::number(id));
+	}
+	o.insert(u"mcpAllowedPeerIds"_q, mcpPeers);
+	QJsonArray mcpFolders;
+	for (const auto fid : _data.mcpAllowedFolderIds) {
+		mcpFolders.append(fid);
+	}
+	o.insert(u"mcpAllowedFolderIds"_q, mcpFolders);
+	o.insert(u"mcpAllowWrite"_q, _data.mcpAllowWrite);
 
 	// Updates
 	o.insert(u"updateChannel"_q, _data.updateChannel);
@@ -688,6 +729,9 @@ HELIX_BOOL_GETTER(CleanUrlTrackers, cleanUrlTrackers)
 HELIX_BOOL_GETTER(MetroBlurDefault, metroBlurDefault)
 HELIX_BOOL_GETTER(EnableContactNotes, enableContactNotes)
 HELIX_BOOL_GETTER(EnableProfileHistory, enableProfileHistory)
+HELIX_BOOL_GETTER(McpEnabled, mcpEnabled)
+HELIX_BOOL_GETTER(McpAllowAllChats, mcpAllowAllChats)
+HELIX_BOOL_GETTER(McpAllowWrite, mcpAllowWrite)
 
 #undef HELIX_BOOL_GETTER
 
@@ -802,6 +846,77 @@ QString Config::ContactNote(quint64 peerId) {
 	QMutexLocker lock(&inst._mutex);
 	inst.loadLocked();
 	return inst._data.contactNotes.value(peerId);
+}
+
+int Config::McpPort() {
+	auto &inst = Instance();
+	QMutexLocker lock(&inst._mutex);
+	inst.loadLocked();
+	return inst._data.mcpPort;
+}
+
+QString Config::McpToken() {
+	auto &inst = Instance();
+	QMutexLocker lock(&inst._mutex);
+	inst.loadLocked();
+	return inst._data.mcpToken;
+}
+
+QSet<quint64> Config::McpAllowedPeerIds() {
+	auto &inst = Instance();
+	QMutexLocker lock(&inst._mutex);
+	inst.loadLocked();
+	return inst._data.mcpAllowedPeerIds;
+}
+
+QSet<int> Config::McpAllowedFolderIds() {
+	auto &inst = Instance();
+	QMutexLocker lock(&inst._mutex);
+	inst.loadLocked();
+	return inst._data.mcpAllowedFolderIds;
+}
+
+void Config::setPeerMcpAllowed(quint64 peerId, bool allowed) {
+	update([=](ConfigData &d) {
+		if (allowed) {
+			d.mcpAllowedPeerIds.insert(peerId);
+		} else {
+			d.mcpAllowedPeerIds.remove(peerId);
+		}
+	});
+}
+
+void Config::setFolderMcpAllowed(int folderId, bool allowed) {
+	update([=](ConfigData &d) {
+		if (allowed) {
+			d.mcpAllowedFolderIds.insert(folderId);
+		} else {
+			d.mcpAllowedFolderIds.remove(folderId);
+		}
+	});
+}
+
+QString Config::ensureMcpToken() {
+	QString current = McpToken();
+	if (!current.isEmpty()) {
+		return current;
+	}
+	return regenerateMcpToken();
+}
+
+QString Config::regenerateMcpToken() {
+	unsigned char bytes[20] = {};
+	if (RAND_bytes(bytes, sizeof(bytes)) != 1) {
+		for (int i = 0; i < static_cast<int>(sizeof(bytes)); ++i) {
+			bytes[i] = static_cast<unsigned char>((i * 73 + 41) & 0xFF);
+		}
+	}
+	const auto token = u"hx_"_q + QString::fromLatin1(
+		QByteArray(reinterpret_cast<const char*>(bytes), sizeof(bytes)).toHex());
+	update([token](ConfigData &d) {
+		d.mcpToken = token;
+	});
+	return token;
 }
 
 UpdateChannel Config::GetUpdateChannel() {

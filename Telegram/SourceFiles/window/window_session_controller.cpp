@@ -9,6 +9,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "base/timer.h"
 #include "helix/helix_archive.h"
+#include "helix/helix_mcp.h"
 #include "helix/helix_privacy.h"
 #include "helix/helix_qol.h"
 #include "helix/helix_version.h"
@@ -1865,6 +1866,9 @@ SessionController::SessionController(
 			Helix::RunDueArchiveSchedules(this);
 		});
 		archiveTimer->callEach(30 * 60 * 1000);
+
+		// HelixGram built-in local MCP server lifecycle.
+		Helix::McpServer::Instance().attachSession(_session);
 	}
 	style::PaletteChanged(
 	) | rpl::on_next([=] {
@@ -4522,6 +4526,9 @@ void SessionController::checkHighlightControl(
 }
 
 SessionController::~SessionController() {
+	if (_isPrimary) {
+		Helix::McpServer::Instance().detachSession(_session);
+	}
 	resetFakeUnreadWhileOpened();
 	dropSubsectionTabs();
 }

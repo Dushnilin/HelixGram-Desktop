@@ -12,6 +12,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "helix/helix_config.h"
 #include "helix/helix_ghost.h"
 #include "helix/helix_inspector.h"
+#include "helix/helix_mcp.h"
 #include "helix/helix_notes.h"
 #include "helix/helix_privacy.h"
 #include "helix/helix_vault.h"
@@ -2115,6 +2116,20 @@ void Filler::fillHistoryActions() {
 			u"Отправить видео как кружок..."_q), [=] {
 			Helix::PickAndSendAsRound(controller, peer->owner().history(peer));
 		}, &st::menuIconVideoChat);
+		if (Helix::Config::McpEnabled()
+			&& !Helix::Config::McpAllowAllChats()
+			&& !Helix::Privacy::IsDuressActive()
+			&& !Helix::Config::IsPeerHidden(peer->id.value)) {
+			const auto mcpAllowed = Helix::Config::McpAllowedPeerIds().contains(peer->id.value);
+			_addAction(mcpAllowed
+				? Helix::Tr(u"Remove from MCP Access"_q, u"Забрать доступ MCP"_q)
+				: Helix::Tr(u"Allow in MCP Server"_q, u"Разрешить для MCP"_q), [=] {
+				Helix::Config::Instance().setPeerMcpAllowed(peer->id.value, !mcpAllowed);
+				controller->showToast(mcpAllowed
+					? Helix::Tr(u"Removed from MCP allowlist"_q, u"Чат убран из доступа MCP"_q)
+					: Helix::Tr(u"Allowed in MCP server"_q, u"Чат разрешён для MCP-агентов"_q));
+			}, &st::menuIconBot);
+		}
 		if (!Helix::Privacy::IsDuressActive()) {
 			const auto isHidden = Helix::Config::HiddenPeerIds().contains(peer->id.value);
 			_addAction(isHidden
@@ -2237,6 +2252,20 @@ void Filler::fillProfileActions() {
 			u"Инспектор чата / профиля"_q), [=] {
 			Helix::ShowUserInspectorBox(controller, peer);
 		}, &st::menuIconInfo);
+		if (Helix::Config::McpEnabled()
+			&& !Helix::Config::McpAllowAllChats()
+			&& !Helix::Privacy::IsDuressActive()
+			&& !Helix::Config::IsPeerHidden(peer->id.value)) {
+			const auto mcpAllowed = Helix::Config::McpAllowedPeerIds().contains(peer->id.value);
+			_addAction(mcpAllowed
+				? Helix::Tr(u"Remove from MCP Access"_q, u"Забрать доступ MCP"_q)
+				: Helix::Tr(u"Allow in MCP Server"_q, u"Разрешить для MCP"_q), [=] {
+				Helix::Config::Instance().setPeerMcpAllowed(peer->id.value, !mcpAllowed);
+				controller->showToast(mcpAllowed
+					? Helix::Tr(u"Removed from MCP allowlist"_q, u"Чат убран из доступа MCP"_q)
+					: Helix::Tr(u"Allowed in MCP server"_q, u"Чат разрешён для MCP-агентов"_q));
+			}, &st::menuIconBot);
+		}
 		if (!Helix::Privacy::IsDuressActive()) {
 			const auto isHidden = Helix::Config::HiddenPeerIds().contains(peer->id.value);
 			_addAction(isHidden

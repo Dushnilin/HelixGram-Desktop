@@ -2960,6 +2960,8 @@ PRIVATE
     helix/helix_history_store.h
     helix/helix_inspector.cpp
     helix/helix_inspector.h
+    helix/helix_mcp.cpp
+    helix/helix_mcp.h
     helix/helix_notes.cpp
     helix/helix_notes.h
     helix/helix_privacy.cpp

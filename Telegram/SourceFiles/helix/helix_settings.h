@@ -14,6 +14,7 @@ namespace Settings {
 [[nodiscard]] Type HelixFiltersGuardsId();
 [[nodiscard]] Type HelixVoiceMediaId();
 [[nodiscard]] Type HelixAiId();
+[[nodiscard]] Type HelixMcpId();
 [[nodiscard]] Type HelixToolsId();
 [[nodiscard]] Type HelixBackupUpdatesId();
 

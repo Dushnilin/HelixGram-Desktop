@@ -7,6 +7,7 @@
 #include "helix/helix_config.h"
 #include "helix/helix_ghost.h"
 #include "helix/helix_history_store.h"
+#include "helix/helix_mcp.h"
 #include "helix/helix_privacy.h"
 #include "helix/helix_qol.h"
 #include "helix/helix_updater.h"
@@ -31,6 +32,8 @@
 #include <QtCore/QDir>
 #include <QtCore/QFile>
 #include <QtCore/QStandardPaths>
+#include <QtGui/QClipboard>
+#include <QtGui/QGuiApplication>
 #include <QtWidgets/QFileDialog>
 
 namespace Settings {
@@ -180,8 +183,8 @@ private:
 
 		Ui::AddSkip(content);
 		Ui::AddDividerText(content, rpl::single(Tr(
-			u"All HelixGram+ features are organized into 6 clean sections below."_q,
-			u"Все функции HelixGram+ аккуратно разделены на 6 категорий ниже."_q)));
+			u"All HelixGram+ features are organized into 7 clean sections below."_q,
+			u"Все функции HelixGram+ аккуратно разделены на 7 категорий ниже."_q)));
 		Ui::AddSkip(content);
 
 		Ui::AddSubsectionTitle(content, rpl::single(Tr(
@@ -240,7 +243,19 @@ private:
 			showOther(HelixAiId());
 		});
 
-		// 5. Archives, Bookmarks & QoL
+		// 5. Local MCP Server (AI Agents)
+		AddButtonWithLabel(
+			content,
+			rpl::single(Tr(u"MCP Server (AI Agents)"_q, u"MCP-сервер (AI-агенты)"_q)),
+			rpl::merge(ConfigUpdates(), McpServer::Instance().stateChanges())
+				| rpl::map([] { return McpServer::Instance().statusBadgeText(); }),
+			st::settingsButton,
+			{ &st::menuIconBot }
+		)->setClickedCallback([=] {
+			showOther(HelixMcpId());
+		});
+
+		// 6. Archives, Bookmarks & QoL
 		AddButtonWithLabel(
 			content,
 			rpl::single(Tr(u"Archives, Bookmarks & QoL"_q, u"Архивы, закладки и инструменты"_q)),
@@ -997,6 +1012,220 @@ private:
 	}
 };
 
+// =========================================================================
+// 7. HelixMcp — Built-in Local MCP Server (127.0.0.1)
+// =========================================================================
+
+class HelixMcp final : public Section<HelixMcp> {
+public:
+	HelixMcp(
+		QWidget *parent,
+		not_null<Window::SessionController*> controller)
+	: Section(parent, controller) {
+		setupContent(controller);
+	}
+
+	[[nodiscard]] rpl::producer<QString> title() override {
+		return rpl::single(Tr(u"MCP Server (AI Agents)"_q, u"MCP-сервер (AI-агенты)"_q));
+	}
+
+private:
+	void setupContent(not_null<Window::SessionController*> controller) {
+		const auto content = Ui::CreateChild<Ui::VerticalLayout>(this);
+
+		auto mcpUpdates = [] {
+			return rpl::merge(ConfigUpdates(), McpServer::Instance().stateChanges());
+		};
+
+		Ui::AddSubsectionTitle(content, rpl::single(Tr(
+			u"Local MCP Server (127.0.0.1)"_q,
+			u"Локальный MCP-сервер (127.0.0.1)"_q)));
+
+		AddReactiveToggle(
+			content,
+			Tr(u"Enable local MCP server"_q, u"Включить локальный MCP-сервер"_q),
+			[] { return Config::McpEnabled(); },
+			[=](bool v) {
+				if (v) {
+					Config::Instance().ensureMcpToken();
+				}
+				Config::Instance().update([v](ConfigData &d) {
+					d.mcpEnabled = v;
+				});
+				McpServer::Instance().syncRunningState();
+				if (v && !McpServer::Instance().lastError().isEmpty()) {
+					controller->showToast(Tr(
+						u"MCP bind failed: %1"_q,
+						u"Ошибка запуска MCP: %1"_q).arg(McpServer::Instance().lastError()));
+				}
+			});
+
+		AddButtonWithLabel(
+			content,
+			rpl::single(Tr(u"Status"_q, u"Статус"_q)),
+			mcpUpdates() | rpl::map([] {
+				const auto &srv = McpServer::Instance();
+				if (!Config::McpEnabled()) {
+					return Tr(u"Stopped"_q, u"Выключен"_q);
+				}
+				if (srv.isRunning()) {
+					return Tr(u"Running (%1)"_q, u"Работает (%1)"_q).arg(srv.endpointUrl());
+				}
+				if (!srv.lastError().isEmpty()) {
+					return Tr(u"Error: %1"_q, u"Ошибка: %1"_q).arg(srv.lastError());
+				}
+				return Tr(u"Waiting for session"_q, u"Ожидание сессии"_q);
+			}),
+			st::settingsButtonNoIcon
+		)->setClickedCallback([=] {
+			QGuiApplication::clipboard()->setText(McpServer::Instance().endpointUrl());
+			controller->showToast(Tr(u"MCP endpoint URL copied"_q, u"Адрес MCP скопирован"_q));
+		});
+
+		AddButtonWithLabel(
+			content,
+			rpl::single(Tr(u"Port (localhost only)"_q, u"Порт (только localhost)"_q)),
+			ConfigUpdates() | rpl::map([] { return QString::number(Config::McpPort()); }),
+			st::settingsButtonNoIcon
+		)->setClickedCallback([=] {
+			controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+				box->setWidth(st::boxWidth);
+				box->setTitle(rpl::single(Tr(u"MCP Server Port"_q, u"Порт MCP-сервера"_q)));
+				const auto field = box->addRow(object_ptr<Ui::InputField>(
+					box,
+					st::defaultInputField,
+					rpl::single(u"1024 - 65535"_q),
+					QString::number(Config::McpPort())));
+				box->addButton(rpl::single(Tr(u"Save"_q, u"Сохранить"_q)), [=] {
+					bool ok = false;
+					const auto p = field->getLastText().trimmed().toInt(&ok);
+					if (!ok || p < 1024 || p > 65535) {
+						controller->showToast(Tr(
+							u"Enter a port between 1024 and 65535"_q,
+							u"Укажите порт от 1024 до 65535"_q));
+						return;
+					}
+					Config::Instance().update([p](ConfigData &d) {
+						d.mcpPort = p;
+					});
+					McpServer::Instance().syncRunningState();
+					controller->showToast(Tr(u"MCP port updated"_q, u"Порт MCP обновлён"_q));
+					box->closeBox();
+				});
+				box->addButton(rpl::single(Tr(u"Cancel"_q, u"Отмена"_q)), [=] {
+					box->closeBox();
+				});
+			}));
+		});
+
+		AddButtonWithLabel(
+			content,
+			rpl::single(Tr(u"Bearer Token (copy)"_q, u"Токен доступа (скопировать)"_q)),
+			ConfigUpdates() | rpl::map([] {
+				const auto t = Config::McpToken();
+				if (t.isEmpty()) {
+					return Tr(u"Not generated"_q, u"Не создан"_q);
+				}
+				return t.left(8) + u"…"_q + t.right(4);
+			}),
+			st::settingsButtonNoIcon
+		)->setClickedCallback([=] {
+			const auto token = Config::Instance().ensureMcpToken();
+			QGuiApplication::clipboard()->setText(token);
+			controller->showToast(Tr(u"Bearer token copied"_q, u"Токен MCP скопирован"_q));
+		});
+
+		AddButtonWithIcon(
+			content,
+			rpl::single(Tr(u"Regenerate Bearer Token"_q, u"Перегенерировать токен"_q)),
+			st::settingsButtonNoIcon
+		)->setClickedCallback([=] {
+			Config::Instance().regenerateMcpToken();
+			controller->showToast(Tr(u"New MCP token generated"_q, u"Сгенерирован новый токен MCP"_q));
+		});
+
+		AddButtonWithIcon(
+			content,
+			rpl::single(Tr(u"Show / Copy MCP Client Config (JSON)"_q, u"Показать / скопировать конфиг MCP (JSON)"_q)),
+			st::settingsButtonNoIcon
+		)->setClickedCallback([=] {
+			ShowMcpConfigSnippetBox(controller);
+		});
+
+		Ui::AddSkip(content);
+		Ui::AddDividerText(content, rpl::single(Tr(
+			u"Server binds strictly to 127.0.0.1 with Bearer token auth. Supports Streamable HTTP (POST /mcp) and SSE (GET /sse). Hidden Vault chats are never exposed."_q,
+			u"Сервер слушает только 127.0.0.1 с авторизацией по Bearer-токену. Поддерживает Streamable HTTP (POST /mcp) и SSE (GET /sse). Чаты из Сейфа никогда не отдаются."_q)));
+		Ui::AddSkip(content);
+
+		Ui::AddSubsectionTitle(content, rpl::single(Tr(
+			u"Access Control"_q,
+			u"Доступ к чатам и папкам"_q)));
+
+		AddReactiveToggle(
+			content,
+			Tr(u"Allow all non-Vault chats"_q, u"Разрешить все чаты (кроме Сейфа)"_q),
+			[] { return Config::McpAllowAllChats(); },
+			[](bool v) {
+				Config::Instance().update([v](ConfigData &d) {
+					d.mcpAllowAllChats = v;
+				});
+			});
+
+		AddButtonWithLabel(
+			content,
+			rpl::single(Tr(u"Allowed Folders & Chats..."_q, u"Разрешённые папки и чаты..."_q)),
+			ConfigUpdates() | rpl::map([] {
+				if (Config::McpAllowAllChats()) {
+					return Tr(u"All"_q, u"Все"_q);
+				}
+				const auto fc = Config::McpAllowedFolderIds().size();
+				const auto pc = Config::McpAllowedPeerIds().size();
+				return Tr(u"%1 folders, %2 chats"_q, u"%1 папок, %2 чатов"_q).arg(fc).arg(pc);
+			}),
+			st::settingsButtonNoIcon
+		)->setClickedCallback([=] {
+			ShowMcpAllowlistBox(controller);
+		});
+
+		Ui::AddSkip(content);
+		Ui::AddDivider(content);
+		Ui::AddSkip(content);
+
+		Ui::AddSubsectionTitle(content, rpl::single(Tr(
+			u"Write Access & Monitoring"_q,
+			u"Отправка сообщений и аудит"_q)));
+
+		AddReactiveToggle(
+			content,
+			Tr(u"Allow AI to send messages (send_message)"_q, u"Разрешить AI отправку сообщений (send_message)"_q),
+			[] { return Config::McpAllowWrite(); },
+			[](bool v) {
+				Config::Instance().update([v](ConfigData &d) {
+					d.mcpAllowWrite = v;
+				});
+			});
+
+		AddButtonWithLabel(
+			content,
+			rpl::single(Tr(u"MCP Audit Log"_q, u"Журнал обращений MCP"_q)),
+			mcpUpdates() | rpl::map([] {
+				return QString::number(McpServer::Instance().auditLog().size());
+			}),
+			st::settingsButtonNoIcon
+		)->setClickedCallback([=] {
+			ShowMcpAuditLogBox(controller);
+		});
+
+		Ui::AddSkip(content);
+		Ui::AddDividerText(content, rpl::single(Tr(
+			u"Tip: You can also right-click any group or channel in the chat list to grant or revoke MCP access. Creating local drafts (create_draft) is always safe and never sends."_q,
+			u"Подсказка: доступ для MCP также можно быстро выдать или забрать через ПКМ по нужной группе или каналу. Создание черновиков (create_draft) безопасно и не отправляет сообщения."_q)));
+		Ui::AddSkip(content);
+		Ui::ResizeFitChild(this, content);
+	}
+};
+
 } // namespace
 
 Type HelixMainId() { return HelixMain::Id(); }
@@ -1004,6 +1233,7 @@ Type HelixGhostPrivacyId() { return HelixGhostPrivacy::Id(); }
 Type HelixFiltersGuardsId() { return HelixFiltersGuards::Id(); }
 Type HelixVoiceMediaId() { return HelixVoiceMedia::Id(); }
 Type HelixAiId() { return HelixAi::Id(); }
+Type HelixMcpId() { return HelixMcp::Id(); }
 Type HelixToolsId() { return HelixTools::Id(); }
 Type HelixBackupUpdatesId() { return HelixBackupUpdates::Id(); }
 

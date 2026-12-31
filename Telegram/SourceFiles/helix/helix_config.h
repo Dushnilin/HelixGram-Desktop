@@ -137,6 +137,15 @@ struct ConfigData {
 	std::vector<QuickReplyItem> quickReplies;
 	std::vector<BookmarkItem> bookmarks;
 
+	// Local MCP Server (AI Agents)
+	bool mcpEnabled = false;
+	int mcpPort = 27182;
+	QString mcpToken;
+	bool mcpAllowAllChats = false;
+	QSet<quint64> mcpAllowedPeerIds;
+	QSet<int> mcpAllowedFolderIds;
+	bool mcpAllowWrite = false;
+
 	// GitHub Auto-Updater
 	int updateChannel = static_cast<int>(UpdateChannel::Release);
 	qint64 lastUpdateCheckMs = 0;
@@ -228,6 +237,19 @@ public:
 	[[nodiscard]] static bool EnableContactNotes();
 	[[nodiscard]] static bool EnableProfileHistory();
 	[[nodiscard]] static QString ContactNote(quint64 peerId);
+
+	// Local MCP Server
+	[[nodiscard]] static bool McpEnabled();
+	[[nodiscard]] static int McpPort();
+	[[nodiscard]] static QString McpToken();
+	[[nodiscard]] static bool McpAllowAllChats();
+	[[nodiscard]] static QSet<quint64> McpAllowedPeerIds();
+	[[nodiscard]] static QSet<int> McpAllowedFolderIds();
+	[[nodiscard]] static bool McpAllowWrite();
+	void setPeerMcpAllowed(quint64 peerId, bool allowed);
+	void setFolderMcpAllowed(int folderId, bool allowed);
+	QString ensureMcpToken();
+	QString regenerateMcpToken();
 
 	// Updates
 	[[nodiscard]] static UpdateChannel GetUpdateChannel();
