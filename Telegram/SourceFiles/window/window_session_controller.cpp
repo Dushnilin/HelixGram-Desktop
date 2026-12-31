@@ -1868,7 +1868,7 @@ SessionController::SessionController(
 		archiveTimer->callEach(30 * 60 * 1000);
 
 		// HelixGram built-in local MCP server lifecycle.
-		Helix::McpServer::Instance().attachSession(&session());
+		Helix::McpServer::Instance().attachSession(session);
 	}
 	style::PaletteChanged(
 	) | rpl::on_next([=] {
