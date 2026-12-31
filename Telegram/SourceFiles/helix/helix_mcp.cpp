@@ -761,7 +761,7 @@ bool McpServer::isPeerAllowed(not_null<PeerData*> peer) const {
 	}
 	const auto allowedFolders = Config::McpAllowedFolderIds();
 	if (!allowedFolders.isEmpty()) {
-		const auto &filters = _session->data().chatsFilters();
+		auto &filters = _session->data().chatsFilters();
 		const auto history = _session->data().historyLoaded(peer->id);
 		if (history) {
 			for (const auto fid : allowedFolders) {
@@ -1142,7 +1142,7 @@ void McpServer::handleHttpRequest(
 		QJsonArray folders;
 		const auto allowedFolders = Config::McpAllowedFolderIds();
 		const auto allowAll = Config::McpAllowAllChats();
-		const auto &filters = _session->data().chatsFilters();
+		auto &filters = _session->data().chatsFilters();
 		for (const auto &f : filters.list()) {
 			if (f.id() == 0 || Privacy::IsFolderHiddenByDuress(f.id())) {
 				continue;
@@ -1546,7 +1546,7 @@ void McpServer::handleHttpRequest(
 			if (channel->membersCount() > 0) {
 				o.insert(u"members_count"_q, channel->membersCount());
 			}
-			if (const auto linked = channel->linkedChat()) {
+			if (const auto linked = channel->discussionLink()) {
 				o.insert(u"linked_discussion_peer_id"_q, QString::number(linked->id.value));
 				o.insert(u"linked_discussion_title"_q, linked->name());
 			}
@@ -2156,7 +2156,7 @@ void McpServer::handleHttpRequest(
 				}
 			}
 		}
-		Api::SendAction action(not_null<Data::Thread*>(thread));
+		auto action = Api::SendAction(not_null<Data::Thread*>(thread));
 		action.clearDraft = false;
 		if (topicId > 0) {
 			action.replyTo.topicRootId = MsgId(topicId);

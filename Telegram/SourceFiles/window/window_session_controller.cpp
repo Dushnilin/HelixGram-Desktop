@@ -1868,7 +1868,7 @@ SessionController::SessionController(
 		archiveTimer->callEach(30 * 60 * 1000);
 
 		// HelixGram built-in local MCP server lifecycle.
-		Helix::McpServer::Instance().attachSession(_session);
+		Helix::McpServer::Instance().attachSession(&session());
 	}
 	style::PaletteChanged(
 	) | rpl::on_next([=] {
@@ -4527,7 +4527,7 @@ void SessionController::checkHighlightControl(
 
 SessionController::~SessionController() {
 	if (_isPrimary) {
-		Helix::McpServer::Instance().detachSession(_session);
+		Helix::McpServer::Instance().detachSession(&session());
 	}
 	resetFakeUnreadWhileOpened();
 	dropSubsectionTabs();
