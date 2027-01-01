@@ -181,6 +181,7 @@ jobs:
           - **ZIP Chat & Forum Topic Archiver:** export any chat, single forum topic, or selection (including restricted chats) with custom archive filename into an offline ZIP archive with interactive HTML viewer, JSON, Markdown, cached media, merged deleted/edited history, and optional WinZip AES-256 encryption.
           - **Ghost Mode & Local History:** hide online status, read receipts, typing indicators, and story views; keep deleted messages locally with a \`🗑\` badge and log edit history in a dedicated Deleted Feed.
           - **AI Assistant:** OpenAI-compatible / Gemini / Ollama chat summarization with clickable \`[#id]\` message jumps and 6-mode compose rewrite/translation.
+          - **Built-in Local MCP Server (AI Agents):** localhost-only (\`127.0.0.1:27182\`) Streamable HTTP & SSE server with Bearer token auth, folder/chat allowlist, audit log, and 14 tools — read chats, forum topics, channel comment threads, browse chat files, visually inspect screenshots/photos, read text/code/log/ZIP attachments, and create drafts.
           - **Privacy & QoL:** Hidden Chats Vault (PIN-gated search), tracking URL cleaner, automatic EXIF metadata stripping on photos/images, private contact notes, and profile username/name change log.
 
           ### SHA-256 Checksums

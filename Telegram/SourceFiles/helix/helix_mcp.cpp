@@ -9,12 +9,14 @@
 #include "data/data_chat.h"
 #include "data/data_chat_filters.h"
 #include "data/data_document.h"
+#include "data/data_document_media.h"
 #include "data/data_drafts.h"
 #include "data/data_forum.h"
 #include "data/data_forum_topic.h"
 #include "data/data_media_types.h"
 #include "data/data_peer.h"
 #include "data/data_photo.h"
+#include "data/data_photo_media.h"
 #include "data/data_session.h"
 #include "data/data_user.h"
 #include "dialogs/dialogs_indexed_list.h"
@@ -25,10 +27,12 @@
 #include "helix/helix_inspector.h"
 #include "helix/helix_privacy.h"
 #include "helix/helix_version.h"
+#include "helix/helix_zip_reader.h"
 #include "history/history.h"
 #include "history/history_item.h"
 #include "main/main_session.h"
 #include "settings/settings_common.h"
+#include "ui/image/image.h"
 #include "ui/layers/generic_box.h"
 #include "ui/text/text.h"
 #include "ui/vertical_list.h"
@@ -41,16 +45,23 @@
 #include "styles/style_layers.h"
 #include "styles/style_settings.h"
 
+#include <QtCore/QBuffer>
+#include <QtCore/QCryptographicHash>
 #include <QtCore/QDateTime>
+#include <QtCore/QDir>
+#include <QtCore/QFile>
+#include <QtCore/QFileInfo>
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
+#include <QtCore/QSet>
 #include <QtCore/QTimer>
 #include <QtCore/QUrl>
 #include <QtCore/QUrlQuery>
 #include <QtCore/QUuid>
 #include <QtGui/QClipboard>
 #include <QtGui/QGuiApplication>
+#include <QtGui/QImage>
 #include <QtNetwork/QHostAddress>
 #include <QtNetwork/QTcpServer>
 #include <QtNetwork/QTcpSocket>
@@ -63,6 +74,9 @@ namespace {
 constexpr int kMaxHttpBodyBytes = 1024 * 1024;
 constexpr int kMaxAuditEntries = 50;
 constexpr int kAsyncTimeoutMs = 15000;
+constexpr int kMediaTimeoutMs = 30000;
+constexpr qint64 kDefaultMaxMediaBytes = 25LL * 1024 * 1024;
+constexpr qint64 kHardMaxMediaBytes = 100LL * 1024 * 1024;
 
 bool ConstantTimeEquals(const QByteArray &a, const QByteArray &b) {
 	if (a.size() != b.size() || a.isEmpty()) {
@@ -185,6 +199,7 @@ struct ReplyHandle : std::enable_shared_from_this<ReplyHandle> {
 	QJsonValue rpcId;
 	bool finished = false;
 	std::unique_ptr<QTimer> timer;
+	std::shared_ptr<rpl::lifetime> downloadLifetime;
 
 	void sendJsonRpc(const QJsonObject &obj) {
 		if (finished) {
@@ -194,6 +209,11 @@ struct ReplyHandle : std::enable_shared_from_this<ReplyHandle> {
 		if (timer) {
 			timer->stop();
 			timer.reset();
+		}
+		if (auto lt = std::move(downloadLifetime)) {
+			QTimer::singleShot(0, [lt = std::move(lt)] {
+				lt->destroy();
+			});
 		}
 		const auto bytes = QJsonDocument(obj).toJson(QJsonDocument::Compact);
 		if (isSse) {
@@ -217,22 +237,184 @@ struct ReplyHandle : std::enable_shared_from_this<ReplyHandle> {
 		sendJsonRpc(JsonRpcSuccess(rpcId, WrapToolResult(payload, false)));
 	}
 
+	void finishToolContent(const QJsonArray &content, bool isError = false) {
+		QJsonObject res;
+		res.insert(u"content"_q, content);
+		if (isError) {
+			res.insert(u"isError"_q, true);
+		}
+		sendJsonRpc(JsonRpcSuccess(rpcId, res));
+	}
+
 	void finishToolError(const QString &message) {
 		QJsonObject errObj;
 		errObj.insert(u"error"_q, message);
 		sendJsonRpc(JsonRpcSuccess(rpcId, WrapToolResult(errObj, true)));
 	}
 
-	void armTimeout() {
+	void armTimeout(int timeoutMs = kAsyncTimeoutMs) {
 		timer = std::make_unique<QTimer>();
 		timer->setSingleShot(true);
 		const auto self = shared_from_this();
-		QObject::connect(timer.get(), &QTimer::timeout, [self] {
-			self->finishToolError(u"Telegram API request timed out (15s)."_q);
+		QObject::connect(timer.get(), &QTimer::timeout, [self, timeoutMs] {
+			self->finishToolError(
+				QString(u"Telegram API request timed out (%1s)."_q).arg(timeoutMs / 1000));
 		});
-		timer->start(kAsyncTimeoutMs);
+		timer->start(timeoutMs);
 	}
 };
+
+QString SanitizeMcpFileName(const QString &raw, const QString &fallback) {
+	QString out;
+	out.reserve(raw.size());
+	for (const auto ch : raw.trimmed()) {
+		if (ch.unicode() < 32
+			|| ch == '/' || ch == '\\' || ch == ':' || ch == '*'
+			|| ch == '?' || ch == '"' || ch == '<' || ch == '>' || ch == '|') {
+			out.append('_');
+		} else {
+			out.append(ch);
+		}
+	}
+	while (out.startsWith('.')) {
+		out.remove(0, 1);
+	}
+	out = out.trimmed().left(120);
+	return out.isEmpty() ? fallback : out;
+}
+
+QString McpDownloadsDir() {
+	const auto dir = QDir(Config::DataDir()).filePath(u"mcp_downloads"_q);
+	QDir().mkpath(dir);
+	return dir;
+}
+
+bool IsLikelyImageDocument(
+		const QString &fileName,
+		const QString &mime,
+		DocumentData *doc) {
+	if (doc && doc->isImage()) {
+		return true;
+	}
+	const auto lowerMime = mime.toLower();
+	if (lowerMime.startsWith(u"image/"_q) && lowerMime != u"image/svg+xml"_q) {
+		return true;
+	}
+	const auto ext = QFileInfo(fileName).suffix().toLower();
+	static const QSet<QString> kImgExt = {
+		u"png"_q, u"jpg"_q, u"jpeg"_q, u"webp"_q, u"bmp"_q, u"gif"_q,
+	};
+	return kImgExt.contains(ext);
+}
+
+bool IsLikelyTextDocument(const QString &fileName, const QString &mime) {
+	const auto lowerMime = mime.toLower();
+	if (lowerMime.startsWith(u"text/"_q)) {
+		return true;
+	}
+	static const QSet<QString> kTextMimes = {
+		u"application/json"_q,
+		u"application/xml"_q,
+		u"application/javascript"_q,
+		u"application/x-javascript"_q,
+		u"application/typescript"_q,
+		u"application/yaml"_q,
+		u"application/x-yaml"_q,
+		u"application/toml"_q,
+		u"application/x-sh"_q,
+		u"application/sql"_q,
+		u"application/csv"_q,
+		u"image/svg+xml"_q,
+	};
+	if (kTextMimes.contains(lowerMime)) {
+		return true;
+	}
+	const auto ext = QFileInfo(fileName).suffix().toLower();
+	static const QSet<QString> kTextExt = {
+		u"txt"_q, u"log"_q, u"md"_q, u"markdown"_q, u"json"_q, u"jsonl"_q,
+		u"ndjson"_q, u"yaml"_q, u"yml"_q, u"toml"_q, u"ini"_q, u"cfg"_q,
+		u"conf"_q, u"env"_q, u"xml"_q, u"html"_q, u"htm"_q, u"css"_q,
+		u"scss"_q, u"svg"_q, u"js"_q, u"mjs"_q, u"cjs"_q, u"ts"_q,
+		u"tsx"_q, u"jsx"_q, u"py"_q, u"rb"_q, u"go"_q, u"rs"_q, u"c"_q,
+		u"cc"_q, u"cpp"_q, u"cxx"_q, u"h"_q, u"hh"_q, u"hpp"_q, u"java"_q,
+		u"kt"_q, u"kts"_q, u"cs"_q, u"swift"_q, u"php"_q, u"sh"_q,
+		u"bash"_q, u"zsh"_q, u"ps1"_q, u"bat"_q, u"cmd"_q, u"sql"_q,
+		u"csv"_q, u"tsv"_q, u"diff"_q, u"patch"_q, u"cmake"_q, u"gradle"_q,
+		u"uc"_q, u"lua"_q, u"proto"_q, u"graphql"_q, u"properties"_q,
+	};
+	return kTextExt.contains(ext);
+}
+
+bool BytesLookLikeText(const QByteArray &bytes) {
+	const auto checkLen = std::min<qsizetype>(bytes.size(), 4096);
+	for (qsizetype i = 0; i < checkLen; ++i) {
+		if (bytes[i] == '\0') {
+			return false;
+		}
+	}
+	return true;
+}
+
+QByteArray EncodeImageForMcp(
+		const QImage &srcImg,
+		const QByteArray &rawBytes,
+		const QString &rawMime,
+		int maxDimension,
+		QString &outMime,
+		int &outW,
+		int &outH) {
+	if (srcImg.isNull()) {
+		return {};
+	}
+	const bool needsScale = (srcImg.width() > maxDimension || srcImg.height() > maxDimension);
+	const auto lowerRawMime = rawMime.toLower();
+	if (!needsScale && !rawBytes.isEmpty() && rawBytes.size() <= 3 * 1024 * 1024
+		&& (lowerRawMime == u"image/png"_q
+			|| lowerRawMime == u"image/jpeg"_q
+			|| lowerRawMime == u"image/webp"_q)) {
+		outMime = lowerRawMime;
+		outW = srcImg.width();
+		outH = srcImg.height();
+		return rawBytes;
+	}
+	const QImage img = needsScale
+		? srcImg.scaled(maxDimension, maxDimension, Qt::KeepAspectRatio, Qt::SmoothTransformation)
+		: srcImg;
+	outW = img.width();
+	outH = img.height();
+
+	if (lowerRawMime == u"image/png"_q) {
+		QByteArray pngOut;
+		QBuffer buf(&pngOut);
+		if (buf.open(QIODevice::WriteOnly) && img.save(&buf, "PNG")
+			&& pngOut.size() <= 2 * 1024 * 1024) {
+			outMime = u"image/png"_q;
+			return pngOut;
+		}
+	}
+	QByteArray jpgOut;
+	QBuffer buf(&jpgOut);
+	if (buf.open(QIODevice::WriteOnly) && img.save(&buf, "JPG", 88)) {
+		outMime = u"image/jpeg"_q;
+		return jpgOut;
+	}
+	return {};
+}
+
+QJsonObject MakeTextContent(const QJsonObject &obj) {
+	QJsonObject c;
+	c.insert(u"type"_q, u"text"_q);
+	c.insert(u"text"_q, QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Indented)));
+	return c;
+}
+
+QJsonObject MakeImageContent(const QByteArray &imgBytes, const QString &mime) {
+	QJsonObject c;
+	c.insert(u"type"_q, u"image"_q);
+	c.insert(u"data"_q, QString::fromLatin1(imgBytes.toBase64()));
+	c.insert(u"mimeType"_q, mime);
+	return c;
+}
 
 QString BotApiIdForPeer(not_null<PeerData*> peer) {
 	if (const auto user = peer->asUser()) {
@@ -315,9 +497,25 @@ QJsonObject SerializeItem(not_null<HistoryItem*> item) {
 	QString mediaName;
 	const auto mediaType = DescribeMedia(item, &mediaName);
 	if (!mediaType.isEmpty()) {
+		o.insert(u"has_media"_q, true);
 		o.insert(u"media_type"_q, mediaType);
 		if (!mediaName.isEmpty()) {
 			o.insert(u"media_name"_q, mediaName);
+		}
+		if (const auto media = item->media()) {
+			if (const auto photo = media->photo()) {
+				if (const auto sz = photo->size(Data::PhotoSize::Large)) {
+					o.insert(u"photo_width"_q, sz->width());
+					o.insert(u"photo_height"_q, sz->height());
+				}
+			} else if (const auto doc = media->document()) {
+				if (!doc->mimeString().isEmpty()) {
+					o.insert(u"media_mime"_q, doc->mimeString());
+				}
+				if (doc->size > 0) {
+					o.insert(u"media_size"_q, static_cast<double>(doc->size));
+				}
+			}
 		}
 	}
 	if (const auto views = item->viewsCount(); views > 0) {
@@ -587,6 +785,40 @@ QJsonArray BuildToolsList() {
 			u"get_deleted_edited_history"_q,
 			u"Read locally archived deleted and edited messages for MCP-allowed chats."_q,
 			p));
+	}
+
+	{
+		QJsonObject p;
+		p.insert(u"peer_id"_q, Prop(u"string"_q, u"Chat peer_id, bot_api_id, or @username."_q));
+		p.insert(u"topic_id"_q, Prop(u"integer"_q, u"Optional forum topic_id to filter files inside a specific topic."_q));
+		p.insert(u"filter"_q, Prop(u"string"_q, u"Media type filter: all, photos, documents, videos, media, voice, audio, gif, links (default all)."_q));
+		p.insert(u"query"_q, Prop(u"string"_q, u"Optional search query matching filename or caption."_q));
+		p.insert(u"offset_id"_q, Prop(u"integer"_q, u"Pagination cursor: fetch older items than this msg_id."_q));
+		p.insert(u"limit"_q, Prop(u"integer"_q, u"Max items to return (1-100, default 30)."_q));
+		arr.append(MakeToolDef(
+			u"list_chat_files"_q,
+			u"List photos, screenshots, documents, videos, voice notes, or links in a chat or forum topic."_q,
+			p,
+			{ u"peer_id"_q }));
+	}
+
+	{
+		QJsonObject p;
+		p.insert(u"peer_id"_q, Prop(u"string"_q, u"Chat peer_id, bot_api_id, or @username."_q));
+		p.insert(u"msg_id"_q, Prop(u"integer"_q, u"Message ID containing the photo, screenshot, or file."_q));
+		p.insert(u"mode"_q, Prop(u"string"_q, u"auto (default: view photos/screenshots as image, read text/code/logs inline, inspect ZIP entries, download binaries), image (force visual image/thumbnail), text (force UTF-8 text read), or download (save original file to disk)."_q));
+		p.insert(u"max_dimension"_q, Prop(u"integer"_q, u"Max width/height in pixels for returned images (320-4096, default 1600)."_q));
+		p.insert(u"max_text_chars"_q, Prop(u"integer"_q, u"Max characters to return for text/log/code files (1000-250000, default 65536)."_q));
+		p.insert(u"offset_chars"_q, Prop(u"integer"_q, u"Character offset for paginating long text/log files (default 0)."_q));
+		p.insert(u"save_to_disk"_q, Prop(u"boolean"_q, u"Save original photo/file under helix_data/mcp_downloads/ and return local_path (default true for documents, false for photos)."_q));
+		p.insert(u"max_bytes"_q, Prop(u"integer"_q, u"Max downloadable file size in bytes (default 26214400 = 25MB, max 104857600 = 100MB)."_q));
+		p.insert(u"zip_entry"_q, Prop(u"string"_q, u"Optional file path inside a .zip attachment to extract and read/view directly."_q));
+		p.insert(u"zip_password"_q, Prop(u"string"_q, u"Optional password if reading an encrypted .zip attachment."_q));
+		arr.append(MakeToolDef(
+			u"get_message_media"_q,
+			u"View screenshots/photos visually (native MCP image), read text/log/code/config/ZIP documents inline, or download attachments (including from restricted chats) to disk."_q,
+			p,
+			{ u"peer_id"_q, u"msg_id"_q }));
 	}
 
 	{
@@ -1095,7 +1327,7 @@ void McpServer::handleHttpRequest(
 		result.insert(u"serverInfo"_q, serverInfo);
 		result.insert(
 			u"instructions"_q,
-			u"HelixGram Desktop local MCP server. Use list_folders and list_chats first to discover accessible peer_ids, list_forum_topics for forum groups, read_messages for passive history reading, and get_message_thread for channel comment threads."_q);
+			u"HelixGram Desktop local MCP server. Use list_folders and list_chats to discover accessible peer_ids, list_forum_topics for forum groups, read_messages for passive history reading, get_message_thread for channel comment threads, list_chat_files to browse screenshots/photos/files, and get_message_media to visually inspect screenshots/photos or read/download attached files and ZIP entries."_q);
 		recordAudit(u"initialize"_q, negotiated, u"OK"_q);
 		reply->sendJsonRpc(JsonRpcSuccess(rpcId, result));
 		return;
@@ -2180,6 +2412,642 @@ void McpServer::handleHttpRequest(
 		}
 		recordAudit(toolName, peer->name() + u": "_q + text.left(40), u"OK"_q);
 		reply->finishToolOk(out);
+		return;
+	}
+
+	// -----------------------------------------------------------------
+	// 13. list_chat_files (photos, screenshots, documents, videos, voice, links)
+	// -----------------------------------------------------------------
+	if (toolName == u"list_chat_files"_q) {
+		const auto peer = ResolvePeerArg(_session, args.value(u"peer_id"_q));
+		if (!peer) {
+			recordAudit(toolName, u"peer not found"_q, u"ERR"_q);
+			reply->finishToolError(u"Chat not found."_q);
+			return;
+		}
+		if (!isPeerAllowed(peer)) {
+			recordAudit(toolName, peer->name(), u"DENIED"_q);
+			reply->finishToolError(u"Access denied: chat is not in MCP allowlist."_q);
+			return;
+		}
+		const auto topicId = static_cast<qint64>(args.value(u"topic_id"_q).toDouble(0));
+		const auto filterStr = args.value(u"filter"_q).toString(u"all"_q).trimmed().toLower();
+		const auto q = args.value(u"query"_q).toString().trimmed();
+		const auto offsetId = static_cast<qint64>(args.value(u"offset_id"_q).toDouble(0));
+		const auto limit = std::clamp(args.value(u"limit"_q).toInt(30), 1, 100);
+
+		MTPMessagesFilter mtpFilter = MTP_inputMessagesFilterEmpty();
+		bool filterOnlyMediaLocally = false;
+		if (filterStr == u"photos"_q || filterStr == u"photo"_q || filterStr == u"images"_q || filterStr == u"screenshots"_q) {
+			mtpFilter = MTP_inputMessagesFilterPhotos();
+		} else if (filterStr == u"documents"_q || filterStr == u"document"_q || filterStr == u"files"_q) {
+			mtpFilter = MTP_inputMessagesFilterDocument();
+		} else if (filterStr == u"videos"_q || filterStr == u"video"_q) {
+			mtpFilter = MTP_inputMessagesFilterVideo();
+		} else if (filterStr == u"media"_q) {
+			mtpFilter = MTP_inputMessagesFilterPhotoVideo();
+		} else if (filterStr == u"voice"_q) {
+			mtpFilter = MTP_inputMessagesFilterRoundVoice();
+		} else if (filterStr == u"audio"_q || filterStr == u"music"_q) {
+			mtpFilter = MTP_inputMessagesFilterMusic();
+		} else if (filterStr == u"gif"_q || filterStr == u"gifs"_q) {
+			mtpFilter = MTP_inputMessagesFilterGif();
+		} else if (filterStr == u"links"_q || filterStr == u"urls"_q) {
+			mtpFilter = MTP_inputMessagesFilterUrl();
+		} else {
+			mtpFilter = MTP_inputMessagesFilterEmpty();
+			filterOnlyMediaLocally = true;
+		}
+
+		reply->armTimeout();
+		const auto sessionPtr = _session;
+		const auto peerIdVal = peer->id;
+		const auto fetchLimit = filterOnlyMediaLocally ? std::min(100, std::max(limit * 3, 60)) : limit;
+
+		using Flag = MTPmessages_Search::Flag;
+		const auto flags = (topicId > 0)
+			? Flag::f_top_msg_id
+			: MTPmessages_Search::Flags(0);
+
+		_session->api().request(MTPmessages_Search(
+			MTP_flags(flags),
+			peer->input(),
+			MTP_string(q),
+			MTP_inputPeerEmpty(),
+			MTP_inputPeerEmpty(),
+			MTP_vector<MTPReaction>(),
+			MTP_int(static_cast<int32>(topicId)),
+			mtpFilter,
+			MTP_int(0),
+			MTP_int(0),
+			MTP_int(static_cast<int32>(offsetId)),
+			MTP_int(0),
+			MTP_int(fetchLimit),
+			MTP_int(0),
+			MTP_int(0),
+			MTP_long(0)
+		)).done([this, reply, sessionPtr, peerIdVal, filterStr, filterOnlyMediaLocally, limit](
+				const MTPmessages_Messages &result) {
+			if (reply->finished || _session != sessionPtr) {
+				return;
+			}
+			const auto p = sessionPtr->data().peerLoaded(peerIdVal);
+			if (!p) {
+				reply->finishToolError(u"Peer became unavailable."_q);
+				return;
+			}
+			QJsonArray itemsArr;
+			qint64 minId = 0;
+			auto processBatch = [&](
+					const MTPVector<MTPMessage> &messages,
+					const MTPVector<MTPChat> &chats,
+					const MTPVector<MTPUser> &users) {
+				sessionPtr->data().processUsers(users);
+				sessionPtr->data().processChats(chats);
+				for (const auto &m : messages.v) {
+					if (const auto item = sessionPtr->data().addNewMessage(
+							m, MessageFlags(), NewMessageType::Existing)) {
+						if (minId == 0 || item->id.bare < minId) {
+							minId = item->id.bare;
+						}
+						if (filterOnlyMediaLocally && !item->media()) {
+							continue;
+						}
+						if (itemsArr.size() < limit) {
+							itemsArr.append(SerializeItem(item));
+						}
+					}
+				}
+			};
+			result.match([&](const MTPDmessages_messages &d) {
+				processBatch(d.vmessages(), d.vchats(), d.vusers());
+			}, [&](const MTPDmessages_messagesSlice &d) {
+				processBatch(d.vmessages(), d.vchats(), d.vusers());
+			}, [&](const MTPDmessages_channelMessages &d) {
+				processBatch(d.vmessages(), d.vchats(), d.vusers());
+			}, [&](const MTPDmessages_messagesNotModified &) {
+			});
+
+			QJsonObject out;
+			out.insert(u"peer_id"_q, QString::number(p->id.value));
+			out.insert(u"chat_title"_q, p->name());
+			out.insert(u"filter"_q, filterStr);
+			out.insert(u"count"_q, itemsArr.size());
+			if (minId > 0) {
+				out.insert(u"next_offset_id"_q, static_cast<double>(minId));
+			}
+			out.insert(u"files"_q, itemsArr);
+			recordAudit(u"list_chat_files"_q, p->name() + u" ["_q + filterStr + u"] ("_q + QString::number(itemsArr.size()) + u")"_q, u"OK"_q);
+			reply->finishToolOk(out);
+		}).fail([this, reply, name = peer->name()](const MTP::Error &error) {
+			recordAudit(u"list_chat_files"_q, name + u": "_q + error.type(), u"ERR"_q);
+			reply->finishToolError(u"Telegram API error: "_q + error.type());
+		}).send();
+		return;
+	}
+
+	// -----------------------------------------------------------------
+	// 14. get_message_media (view screenshots/photos, read text/ZIP files, download binaries)
+	// -----------------------------------------------------------------
+	if (toolName == u"get_message_media"_q) {
+		const auto peer = ResolvePeerArg(_session, args.value(u"peer_id"_q));
+		const auto msgId = static_cast<qint64>(args.value(u"msg_id"_q).toDouble(0));
+		if (!peer || msgId <= 0) {
+			recordAudit(toolName, u"invalid args"_q, u"ERR"_q);
+			reply->finishToolError(u"Valid peer_id and positive msg_id are required."_q);
+			return;
+		}
+		if (!isPeerAllowed(peer)) {
+			recordAudit(toolName, peer->name(), u"DENIED"_q);
+			reply->finishToolError(u"Access denied: chat is not in MCP allowlist."_q);
+			return;
+		}
+		const auto mode = args.value(u"mode"_q).toString(u"auto"_q).trimmed().toLower();
+		const auto maxDimension = std::clamp(args.value(u"max_dimension"_q).toInt(1600), 320, 4096);
+		const auto maxTextChars = std::clamp(args.value(u"max_text_chars"_q).toInt(65536), 1000, 250000);
+		const auto offsetChars = std::max(0, args.value(u"offset_chars"_q).toInt(0));
+		const auto hasSaveArg = args.contains(u"save_to_disk"_q) && args.value(u"save_to_disk"_q).isBool();
+		const auto saveToDiskArg = args.value(u"save_to_disk"_q).toBool(false);
+		const auto requestedMaxBytes = static_cast<qint64>(args.value(u"max_bytes"_q).toDouble(double(kDefaultMaxMediaBytes)));
+		const auto maxBytes = std::clamp(requestedMaxBytes, qint64(1024), kHardMaxMediaBytes);
+		const auto zipEntry = args.value(u"zip_entry"_q).toString().trimmed();
+		const auto zipPassword = args.value(u"zip_password"_q).toString();
+
+		reply->armTimeout(kMediaTimeoutMs);
+		const auto sessionPtr = _session;
+		const auto peerIdVal = peer->id;
+		const auto chatTitle = peer->name();
+
+		auto processMediaItem = [this, reply, sessionPtr, chatTitle, mode, maxDimension, maxTextChars, offsetChars, hasSaveArg, saveToDiskArg, maxBytes, zipEntry, zipPassword](
+				not_null<HistoryItem*> item) {
+			const auto media = item->media();
+			if (!media) {
+				recordAudit(u"get_message_media"_q, chatTitle + u" (no media)"_q, u"ERR"_q);
+				reply->finishToolError(u"Message has no media attachment."_q);
+				return;
+			}
+			const auto fid = item->fullId();
+			const auto caption = item->originalText().text;
+
+			// Case A: Telegram Photo (compressed photo / screenshot)
+			if (const auto photo = media->photo()) {
+				const auto photoView = photo->createMediaView();
+				const bool wantSave = (mode == u"download"_q) || (hasSaveArg && saveToDiskArg);
+
+				auto tryFinishPhoto = [this, reply, photoView, fid, chatTitle, caption, mode, maxDimension, wantSave]() -> bool {
+					if (reply->finished) {
+						return true;
+					}
+					const auto imgObj = photoView->image(Data::PhotoSize::Large);
+					const auto rawBytes = photoView->imageBytes(Data::PhotoSize::Large);
+					QImage qimg;
+					if (imgObj && !imgObj->isNull()) {
+						qimg = imgObj->original();
+					} else if (!rawBytes.isEmpty()) {
+						qimg.loadFromData(rawBytes);
+					}
+					if (qimg.isNull()) {
+						return false;
+					}
+
+					QString savedPath;
+					if (wantSave) {
+						const auto path = QDir(McpDownloadsDir()).filePath(
+							QString(u"photo_%1_%2.jpg"_q).arg(fid.peer.value).arg(fid.msg.bare));
+						bool ok = false;
+						if (!rawBytes.isEmpty()) {
+							QFile f(path);
+							if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+								ok = (f.write(rawBytes) == rawBytes.size());
+							}
+						} else {
+							ok = qimg.save(path, "JPG", 94);
+						}
+						if (ok) {
+							savedPath = path;
+						}
+					}
+
+					QJsonObject meta;
+					meta.insert(u"peer_id"_q, QString::number(fid.peer.value));
+					meta.insert(u"msg_id"_q, static_cast<double>(fid.msg.bare));
+					meta.insert(u"chat_title"_q, chatTitle);
+					meta.insert(u"media_type"_q, u"photo"_q);
+					meta.insert(u"original_width"_q, qimg.width());
+					meta.insert(u"original_height"_q, qimg.height());
+					if (!caption.isEmpty()) {
+						meta.insert(u"caption"_q, caption);
+					}
+					if (!savedPath.isEmpty()) {
+						meta.insert(u"local_path"_q, savedPath);
+					}
+
+					QJsonArray content;
+					if (mode != u"download"_q) {
+						QString outMime;
+						int outW = 0;
+						int outH = 0;
+						const auto encoded = EncodeImageForMcp(
+							qimg, rawBytes, u"image/jpeg"_q, maxDimension, outMime, outW, outH);
+						if (!encoded.isEmpty()) {
+							meta.insert(u"returned_width"_q, outW);
+							meta.insert(u"returned_height"_q, outH);
+							meta.insert(u"returned_mime"_q, outMime);
+							content.append(MakeTextContent(meta));
+							content.append(MakeImageContent(encoded, outMime));
+						} else {
+							content.append(MakeTextContent(meta));
+						}
+					} else {
+						content.append(MakeTextContent(meta));
+					}
+
+					recordAudit(u"get_message_media"_q, chatTitle + QString(u" photo #%1"_q).arg(fid.msg.bare), u"OK"_q);
+					reply->finishToolContent(content);
+					return true;
+				};
+
+				if (tryFinishPhoto()) {
+					return;
+				}
+				photo->load(Data::PhotoSize::Large, fid);
+				reply->downloadLifetime = std::make_shared<rpl::lifetime>();
+				sessionPtr->downloaderTaskFinished(
+				) | rpl::on_next([this, reply, sessionPtr, tryFinishPhoto] {
+					if (reply->finished || _session != sessionPtr) {
+						return;
+					}
+					tryFinishPhoto();
+				}, *reply->downloadLifetime);
+				return;
+			}
+
+			// Case B: Document (uncompressed screenshot PNG/JPG, log/code/config, ZIP, PDF, video, voice, etc.)
+			if (const auto doc = media->document()) {
+				const auto docView = doc->createMediaView();
+				const auto origName = doc->filename();
+				const auto mime = doc->mimeString();
+				const auto docSize = doc->size;
+				const auto mediaType = DescribeMedia(item);
+				const bool isImgDoc = IsLikelyImageDocument(origName, mime, doc);
+
+				// Visual thumbnail preview when mode == "image" on video/sticker/animation/etc.
+				if (mode == u"image"_q && !isImgDoc) {
+					auto tryFinishThumb = [this, reply, docView, fid, chatTitle, caption, origName, mime, mediaType, maxDimension]() -> bool {
+						if (reply->finished) {
+							return true;
+						}
+						Image *imgObj = docView->goodThumbnail();
+						if (!imgObj || imgObj->isNull()) {
+							imgObj = docView->thumbnail();
+						}
+						if (!imgObj || imgObj->isNull()) {
+							imgObj = docView->getStickerLargeNow();
+						}
+						if (!imgObj || imgObj->isNull()) {
+							return false;
+						}
+						const QImage qimg = imgObj->original();
+						if (qimg.isNull()) {
+							return false;
+						}
+						QString outMime;
+						int outW = 0;
+						int outH = 0;
+						const auto encoded = EncodeImageForMcp(
+							qimg, {}, u"image/jpeg"_q, maxDimension, outMime, outW, outH);
+						if (encoded.isEmpty()) {
+							return false;
+						}
+						QJsonObject meta;
+						meta.insert(u"peer_id"_q, QString::number(fid.peer.value));
+						meta.insert(u"msg_id"_q, static_cast<double>(fid.msg.bare));
+						meta.insert(u"chat_title"_q, chatTitle);
+						meta.insert(u"media_type"_q, mediaType);
+						meta.insert(u"preview_only"_q, true);
+						if (!origName.isEmpty()) meta.insert(u"filename"_q, origName);
+						if (!mime.isEmpty()) meta.insert(u"mime_type"_q, mime);
+						if (!caption.isEmpty()) meta.insert(u"caption"_q, caption);
+						meta.insert(u"returned_width"_q, outW);
+						meta.insert(u"returned_height"_q, outH);
+
+						QJsonArray content;
+						content.append(MakeTextContent(meta));
+						content.append(MakeImageContent(encoded, outMime));
+						recordAudit(u"get_message_media"_q, chatTitle + QString(u" thumb #%1"_q).arg(fid.msg.bare), u"OK"_q);
+						reply->finishToolContent(content);
+						return true;
+					};
+					if (tryFinishThumb()) {
+						return;
+					}
+					docView->thumbnailWanted(fid);
+					docView->goodThumbnailWanted();
+					reply->downloadLifetime = std::make_shared<rpl::lifetime>();
+					sessionPtr->downloaderTaskFinished(
+					) | rpl::on_next([this, reply, sessionPtr, tryFinishThumb] {
+						if (reply->finished || _session != sessionPtr) {
+							return;
+						}
+						tryFinishThumb();
+					}, *reply->downloadLifetime);
+					return;
+				}
+
+				if (docSize > maxBytes) {
+					recordAudit(u"get_message_media"_q, chatTitle + u" (too large)"_q, u"ERR"_q);
+					reply->finishToolError(
+						QString(u"File size (%1 bytes) exceeds max_bytes limit (%2 bytes). Pass a higher max_bytes (up to %3) if needed."_q)
+							.arg(docSize)
+							.arg(maxBytes)
+							.arg(kHardMaxMediaBytes));
+					return;
+				}
+
+				QString fallbackExt = u"bin"_q;
+				if (mime.contains(u"png"_q, Qt::CaseInsensitive)) fallbackExt = u"png"_q;
+				else if (mime.contains(u"jpeg"_q, Qt::CaseInsensitive) || mime.contains(u"jpg"_q, Qt::CaseInsensitive)) fallbackExt = u"jpg"_q;
+				else if (mime.contains(u"webp"_q, Qt::CaseInsensitive)) fallbackExt = u"webp"_q;
+				else if (mime.contains(u"pdf"_q, Qt::CaseInsensitive)) fallbackExt = u"pdf"_q;
+				else if (mime.contains(u"zip"_q, Qt::CaseInsensitive)) fallbackExt = u"zip"_q;
+				else if (mime.contains(u"plain"_q, Qt::CaseInsensitive)) fallbackExt = u"txt"_q;
+				const auto safeName = SanitizeMcpFileName(
+					origName,
+					QString(u"file_%1_%2.%3"_q).arg(fid.peer.value).arg(fid.msg.bare).arg(fallbackExt));
+				const auto targetPath = QDir(McpDownloadsDir()).filePath(
+					QString(u"msg_%1_%2"_q).arg(fid.msg.bare).arg(safeName));
+				const bool wantSave = (mode == u"download"_q) || (!hasSaveArg ? true : saveToDiskArg);
+
+				auto tryFinishDoc = [this, reply, sessionPtr, docView, fid, chatTitle, caption, origName, mime, docSize, mediaType, isImgDoc, targetPath, mode, maxDimension, maxTextChars, offsetChars, wantSave, zipEntry, zipPassword]() -> bool {
+					if (reply->finished || _session != sessionPtr) {
+						return true;
+					}
+					const auto msg = sessionPtr->data().message(fid);
+					const auto d = (msg && msg->media()) ? msg->media()->document() : nullptr;
+					if (!d || d->loading()) {
+						return false;
+					}
+
+					QByteArray bytes;
+					QString localPath;
+					const auto existingPath = d->filepath(true);
+					if (!existingPath.isEmpty() && QFileInfo::exists(existingPath)) {
+						localPath = existingPath;
+						QFile f(existingPath);
+						if (f.open(QIODevice::ReadOnly)) {
+							bytes = f.readAll();
+						}
+					} else if (QFileInfo::exists(targetPath) && QFileInfo(targetPath).size() > 0) {
+						localPath = targetPath;
+						QFile f(targetPath);
+						if (f.open(QIODevice::ReadOnly)) {
+							bytes = f.readAll();
+						}
+					} else if (docView && !docView->bytes().isEmpty()) {
+						bytes = docView->bytes();
+					}
+
+					if (bytes.isEmpty() && docSize > 0) {
+						return false;
+					}
+
+					if (localPath.isEmpty() && wantSave && !bytes.isEmpty()) {
+						QFile f(targetPath);
+						if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+							if (f.write(bytes) == bytes.size()) {
+								localPath = targetPath;
+							}
+						}
+					} else if (!localPath.isEmpty() && localPath != targetPath && wantSave && !QFileInfo::exists(targetPath)) {
+						if (QFile::copy(localPath, targetPath)) {
+							localPath = targetPath;
+						}
+					}
+
+					QJsonObject meta;
+					meta.insert(u"peer_id"_q, QString::number(fid.peer.value));
+					meta.insert(u"msg_id"_q, static_cast<double>(fid.msg.bare));
+					meta.insert(u"chat_title"_q, chatTitle);
+					meta.insert(u"media_type"_q, mediaType);
+					meta.insert(u"filename"_q, origName.isEmpty() ? QFileInfo(targetPath).fileName() : origName);
+					if (!mime.isEmpty()) meta.insert(u"mime_type"_q, mime);
+					meta.insert(u"size_bytes"_q, static_cast<double>(bytes.size()));
+					if (!caption.isEmpty()) meta.insert(u"caption"_q, caption);
+					if (!localPath.isEmpty()) meta.insert(u"local_path"_q, localPath);
+					if (!bytes.isEmpty() && bytes.size() <= 50 * 1024 * 1024) {
+						meta.insert(
+							u"sha256"_q,
+							QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex()));
+					}
+
+					QJsonArray content;
+
+					// Sub-case B1: Image file (e.g. uncompressed PNG screenshot sent as Document)
+					if (isImgDoc && mode != u"download"_q && mode != u"text"_q) {
+						QImage qimg;
+						if (qimg.loadFromData(bytes) && !qimg.isNull()) {
+							QString outMime;
+							int outW = 0;
+							int outH = 0;
+							const auto encoded = EncodeImageForMcp(
+								qimg, bytes, mime, maxDimension, outMime, outW, outH);
+							meta.insert(u"original_width"_q, qimg.width());
+							meta.insert(u"original_height"_q, qimg.height());
+							if (!encoded.isEmpty()) {
+								meta.insert(u"returned_width"_q, outW);
+								meta.insert(u"returned_height"_q, outH);
+								meta.insert(u"returned_mime"_q, outMime);
+								content.append(MakeTextContent(meta));
+								content.append(MakeImageContent(encoded, outMime));
+								recordAudit(u"get_message_media"_q, chatTitle + u" image "_q + origName, u"OK"_q);
+								reply->finishToolContent(content);
+								return true;
+							}
+						}
+					}
+
+					// Sub-case B2: ZIP archive listing / selective entry extraction
+					const bool isZip = origName.endsWith(u".zip"_q, Qt::CaseInsensitive)
+						|| mime.contains(u"zip"_q, Qt::CaseInsensitive);
+					if (isZip && mode != u"download"_q && !localPath.isEmpty()) {
+						ZipReader zr;
+						if (zr.open(localPath)) {
+							meta.insert(u"zip_encrypted"_q, zr.isEncrypted());
+							if (!zipEntry.isEmpty()) {
+								QByteArray entryBytes;
+								QString extractErr;
+								if (!zr.extractEntry(zipEntry, zipPassword, entryBytes, extractErr)) {
+									meta.insert(u"zip_extract_error"_q, extractErr);
+									content.append(MakeTextContent(meta));
+								} else {
+									meta.insert(u"zip_entry"_q, zipEntry);
+									meta.insert(u"zip_entry_size"_q, static_cast<double>(entryBytes.size()));
+									if (IsLikelyImageDocument(zipEntry, {}, nullptr)) {
+										QImage eImg;
+										if (eImg.loadFromData(entryBytes) && !eImg.isNull()) {
+											QString outMime;
+											int outW = 0, outH = 0;
+											const auto enc = EncodeImageForMcp(eImg, entryBytes, {}, maxDimension, outMime, outW, outH);
+											content.append(MakeTextContent(meta));
+											if (!enc.isEmpty()) {
+												content.append(MakeImageContent(enc, outMime));
+											}
+										} else {
+											content.append(MakeTextContent(meta));
+										}
+									} else if (BytesLookLikeText(entryBytes)) {
+										const auto fullText = QString::fromUtf8(entryBytes);
+										const auto slice = fullText.mid(offsetChars, maxTextChars);
+										meta.insert(u"total_chars"_q, int(fullText.size()));
+										meta.insert(u"returned_chars"_q, int(slice.size()));
+										meta.insert(u"truncated"_q, (offsetChars + slice.size()) < fullText.size());
+										if ((offsetChars + slice.size()) < fullText.size()) {
+											meta.insert(u"next_offset_chars"_q, offsetChars + int(slice.size()));
+										}
+										meta.insert(u"text_content"_q, slice);
+										content.append(MakeTextContent(meta));
+									} else {
+										const auto outEntryPath = QDir(McpDownloadsDir()).filePath(
+											QString(u"msg_%1_zip_%2"_q)
+												.arg(fid.msg.bare)
+												.arg(SanitizeMcpFileName(QFileInfo(zipEntry).fileName(), u"entry.bin"_q)));
+										QFile ef(outEntryPath);
+										if (ef.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+											ef.write(entryBytes);
+											meta.insert(u"extracted_entry_path"_q, outEntryPath);
+										}
+										content.append(MakeTextContent(meta));
+									}
+								}
+								recordAudit(u"get_message_media"_q, chatTitle + u" zip:"_q + zipEntry, u"OK"_q);
+								reply->finishToolContent(content);
+								return true;
+							}
+							QJsonArray entriesArr;
+							const auto &entries = zr.entries();
+							const auto maxShow = std::min<size_t>(entries.size(), 150);
+							for (size_t i = 0; i < maxShow; ++i) {
+								QJsonObject eo;
+								eo.insert(u"name"_q, entries[i].name);
+								eo.insert(u"size"_q, static_cast<double>(entries[i].uncompressedSize));
+								if (entries[i].isAesEncrypted) {
+									eo.insert(u"encrypted"_q, true);
+								}
+								entriesArr.append(eo);
+							}
+							meta.insert(u"zip_total_entries"_q, int(entries.size()));
+							meta.insert(u"zip_entries"_q, entriesArr);
+							meta.insert(
+								u"hint"_q,
+								u"Pass zip_entry (and zip_password if encrypted) to extract and read a specific file inside this ZIP."_q);
+							content.append(MakeTextContent(meta));
+							recordAudit(u"get_message_media"_q, chatTitle + u" zip "_q + origName, u"OK"_q);
+							reply->finishToolContent(content);
+							return true;
+						}
+					}
+
+					// Sub-case B3: Text / code / log / config / JSON / CSV / Markdown document
+					const bool wantText = (mode == u"text"_q)
+						|| (mode == u"auto"_q && IsLikelyTextDocument(origName, mime) && BytesLookLikeText(bytes));
+					if (wantText) {
+						const auto fullText = QString::fromUtf8(bytes);
+						const auto slice = fullText.mid(offsetChars, maxTextChars);
+						meta.insert(u"total_chars"_q, int(fullText.size()));
+						meta.insert(u"offset_chars"_q, offsetChars);
+						meta.insert(u"returned_chars"_q, int(slice.size()));
+						const bool trunc = (offsetChars + slice.size()) < fullText.size();
+						meta.insert(u"truncated"_q, trunc);
+						if (trunc) {
+							meta.insert(u"next_offset_chars"_q, offsetChars + int(slice.size()));
+						}
+						meta.insert(u"text_content"_q, slice);
+					} else if (mode != u"download"_q) {
+						meta.insert(
+							u"hint"_q,
+							u"Binary attachment downloaded to local_path. Use your local file/document reader on local_path, or call get_message_media with mode=\"image\" to view a thumbnail preview."_q);
+					}
+
+					content.append(MakeTextContent(meta));
+					recordAudit(u"get_message_media"_q, chatTitle + u" file "_q + (origName.isEmpty() ? mediaType : origName), u"OK"_q);
+					reply->finishToolContent(content);
+					return true;
+				};
+
+				if (tryFinishDoc()) {
+					return;
+				}
+				doc->save(fid, targetPath);
+				reply->downloadLifetime = std::make_shared<rpl::lifetime>();
+				sessionPtr->downloaderTaskFinished(
+				) | rpl::on_next([this, reply, sessionPtr, tryFinishDoc] {
+					if (reply->finished || _session != sessionPtr) {
+						return;
+					}
+					tryFinishDoc();
+				}, *reply->downloadLifetime);
+				return;
+			}
+
+			recordAudit(u"get_message_media"_q, chatTitle + u" (unsupported media)"_q, u"ERR"_q);
+			reply->finishToolError(u"Unsupported media type (only photos and document files/videos/audio/stickers are downloadable)."_q);
+		};
+
+		if (const auto existing = _session->data().message(peer->id, MsgId(msgId))) {
+			processMediaItem(existing);
+			return;
+		}
+
+		// Fetch uncached message from Telegram first.
+		auto onMsgDone = [this, reply, sessionPtr, peerIdVal, msgId, chatTitle, processMediaItem](
+				const MTPmessages_Messages &result) {
+			if (reply->finished || _session != sessionPtr) {
+				return;
+			}
+			auto ingest = [&](
+					const MTPVector<MTPMessage> &messages,
+					const MTPVector<MTPChat> &chats,
+					const MTPVector<MTPUser> &users) {
+				sessionPtr->data().processUsers(users);
+				sessionPtr->data().processChats(chats);
+				for (const auto &m : messages.v) {
+					sessionPtr->data().addNewMessage(m, MessageFlags(), NewMessageType::Existing);
+				}
+			};
+			result.match([&](const MTPDmessages_messages &d) {
+				ingest(d.vmessages(), d.vchats(), d.vusers());
+			}, [&](const MTPDmessages_messagesSlice &d) {
+				ingest(d.vmessages(), d.vchats(), d.vusers());
+			}, [&](const MTPDmessages_channelMessages &d) {
+				ingest(d.vmessages(), d.vchats(), d.vusers());
+			}, [&](const MTPDmessages_messagesNotModified &) {
+			});
+			const auto item = sessionPtr->data().message(peerIdVal, MsgId(msgId));
+			if (!item) {
+				recordAudit(u"get_message_media"_q, chatTitle + QString(u" #%1 not found"_q).arg(msgId), u"ERR"_q);
+				reply->finishToolError(u"Message not found."_q);
+				return;
+			}
+			processMediaItem(item);
+		};
+		auto onMsgFail = [this, reply, chatTitle](const MTP::Error &error) {
+			recordAudit(u"get_message_media"_q, chatTitle + u": "_q + error.type(), u"ERR"_q);
+			reply->finishToolError(u"Telegram API error: "_q + error.type());
+		};
+
+		const auto inputIds = MTP_vector<MTPInputMessage>(
+			1,
+			MTP_inputMessageID(MTP_int(static_cast<int32>(msgId))));
+		if (const auto channel = peer->asChannel()) {
+			_session->api().request(MTPchannels_GetMessages(
+				channel->inputChannel(),
+				inputIds
+			)).done(std::move(onMsgDone)).fail(std::move(onMsgFail)).send();
+		} else {
+			_session->api().request(MTPmessages_GetMessages(
+				inputIds
+			)).done(std::move(onMsgDone)).fail(std::move(onMsgFail)).send();
+		}
 		return;
 	}
 
