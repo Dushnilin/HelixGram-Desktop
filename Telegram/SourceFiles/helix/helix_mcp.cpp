@@ -11,6 +11,7 @@
 #include "data/data_document.h"
 #include "data/data_document_media.h"
 #include "data/data_drafts.h"
+#include "data/data_file_origin.h"
 #include "data/data_forum.h"
 #include "data/data_forum_topic.h"
 #include "data/data_media_types.h"
